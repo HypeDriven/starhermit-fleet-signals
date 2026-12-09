@@ -1,0 +1,29 @@
+# viewport 390x844@3
+until 600 FLEET SIGNALS
+frames 30
+touch =Play
+until 120 Practice Skirmish
+frames 20
+touch =Shot rule
+until 100 =Commander strike
+touch =Commander strike
+until 60 spend a turn on a line of three
+frames 20
+touch =Launch
+until 300 Deploy your fleet
+frames 20
+touch =Auto-deploy
+frames 15
+touch =Confirm deployment
+until 600 Your turn
+frames 90
+touch =Commander strike
+until 60 =Airstrike
+touch 143 324
+until 60 Strike
+touch 143 324
+save commander-airstrike
+until 60 Signal Officer's turn
+until 600 Your turn
+frames 70
+save commander-spent

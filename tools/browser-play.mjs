@@ -1,8 +1,8 @@
 // Plays the web package in Chrome on the machine's GPU (~/games/tools/gpu-chrome.mjs;
 // GPU_ADAPTER=software for headless SwiftShader), past
 // ~/games/tools/engine-web-smoke.mjs's start: at a desktop viewport, a phone
-// (DPR 3) and a phone held sideways it opens Practice by keys (Tab + Enter),
-// launches it, auto-deploys (A) and confirms (Enter on the focused Confirm),
+// (DPR 3) and a phone held sideways it opens Practice and launches it,
+// auto-deploys (A) and confirms (Enter on the focused Confirm),
 // takes a hinted shot (H, then Enter on the desktop, a tap on Fire on the
 // phones), opens the fleet drawer by a tap on compact layouts, and opens the
 // pause card with Escape, saving a screenshot at each step and failing on
@@ -53,9 +53,8 @@ const { launchChrome } = await import(gpuChrome);
 const { browser, gpu, close } = await launchChrome(chromium);
 console.log(`# chrome on ${gpu}`);
 const dpr = 3;
-// Title → Play (Tab, Enter) → setup: difficulty, hints, undo, Launch (Tab ×4, Enter).
-const start = [['shot', 'title'], ['key', 'Tab'], ['key', 'Enter'], ['wait', 1500], ['shot', 'setup'],
-  ...Array(4).fill(['key', 'Tab']), ['key', 'Enter'], ['wait', 3000], ['shot', 'placement'],
+const start = [['shot', 'title'], ['activate', 'Play'], ['shot', 'setup'],
+  ['activate', 'Launch'], ['wait', 3000], ['shot', 'placement'],
   ['key', 'KeyA'], ['wait', 800], ['shot', 'deployed'], ['key', 'Enter'], ['wait', 7000], ['shot', 'battle']];
 const views = [
   { name: 'desktop', viewport: { width: 1366, height: 768 }, steps: [...start, ['key', 'KeyH'], ['wait', 600], ['key', 'Enter'], ['wait', 4000], ['shot', 'fired'], ['key', 'Escape'], ['wait', 800], ['shot', 'pause']] },
@@ -78,6 +77,21 @@ for (const v of views) {
   await page.waitForTimeout(4000);
   for (const [op, a, b] of v.steps) {
     if (op === 'key') { await page.keyboard.down(a); await page.waitForTimeout(100); await page.keyboard.up(a); await page.waitForTimeout(250); }
+    if (op === 'activate') {
+      const button = page.locator('#starhermit-access').getByRole('button', { name: a, exact: true });
+      // A press can be dropped while a slow (software) renderer is busy: press Play once more before failing on Launch.
+      if (a === 'Launch' && !(await button.waitFor({ state: 'attached', timeout: 15000 }).then(() => true, () => false))) {
+        console.log(`# ${v.name}: pressing Play again`);
+        const play = page.locator('#starhermit-access').getByRole('button', { name: 'Play', exact: true });
+        if (await play.count()) await play.evaluate((element) => element.click());
+      }
+      await button.waitFor({ state: 'attached' }).catch(async (err) => {
+        console.log(`not ok - ${v.name}: no "${a}" button; runtime state=${await page.evaluate(() => document.documentElement.dataset.starhermit ?? '-')}`);
+        for (const p of problems) console.log(`  ${p}`);
+        throw err;
+      });
+      await button.evaluate((element) => element.click());
+    }
     if (op === 'wait') await page.waitForTimeout(a);
     if (op === 'tap') { await page.touchscreen.tap(v.viewport.width * a, v.viewport.height * b); await page.waitForTimeout(900); }
     if (op === 'shot' && shots) { mkdirSync(shots, { recursive: true }); await page.waitForTimeout(500); await page.screenshot({ path: join(shots, `${v.name}-${a}.png`) }); }

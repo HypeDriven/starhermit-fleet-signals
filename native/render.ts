@@ -40,7 +40,7 @@ import type { Material, Texture } from "starhermit:scene";
 import { OffscreenCanvas } from "starhermit:canvas";
 import { frame as engineFrame } from "starhermit:engine";
 import { makeRng } from "../src/rules/rng.js";
-import { cellToXY } from "../src/rules/engine.js";
+import { cellToXY, shipCells } from "../src/rules/engine.js";
 import { PARTICLE_CAP, SEA_SIMPLE, type Budget, type Look } from "./quality.ts";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
@@ -735,7 +735,51 @@ function shipMaterial(kind: "own" | "wreck" | "draft"): Material {
   }
   return new MeshStandardMaterial({ color: holoShipColor, transparent: true, opacity: 0.4, emissive: holoShipColor, emissiveIntensity: 0.6, roughness: 0.4 });
 }
-function addShipMesh(board: Board, ship: { size: number; cells: number[] }, kind: "own" | "wreck" | "draft"): Mesh {
+function shapedHull(cells: { x: number; y: number }[], cellSize: number): BufferGeometry {
+  const key = `shape:${cellSize}:${cells.map(({ x, y }) => `${x},${y}`).join(";")}`;
+  const cached = hullCache.get(key);
+  if (cached) return cached;
+  const parts: BufferGeometry[] = [];
+  const tones: number[] = [];
+  for (const { x, y } of cells) {
+    const hull = new BoxGeometry(0.89 * cellSize, 0.28, 0.89 * cellSize);
+    hull.translate(x * cellSize, 0.14, y * cellSize);
+    parts.push(hull);
+    tones.push(0x929fae);
+    const deck = new BoxGeometry(0.62 * cellSize, 0.07, 0.62 * cellSize);
+    deck.translate(x * cellSize, 0.315, y * cellSize);
+    parts.push(deck);
+    tones.push(0xc9d5df);
+    for (const [dx, dy] of [[1, 0], [0, 1]] as const) {
+      if (!cells.some((p) => p.x === x + dx && p.y === y + dy)) continue;
+      const link = new BoxGeometry((dx ? 0.25 : 0.59) * cellSize, 0.17, (dy ? 0.25 : 0.59) * cellSize);
+      link.translate((x + dx / 2) * cellSize, 0.155, (y + dy / 2) * cellSize);
+      parts.push(link);
+      tones.push(0x75818e);
+    }
+  }
+  const bridge = new BoxGeometry(0.36 * cellSize, 0.2, 0.36 * cellSize);
+  bridge.translate(cells[0]!.x * cellSize, 0.45, cells[0]!.y * cellSize);
+  parts.push(bridge);
+  tones.push(0xdceeff);
+  const geom = mergeParts(parts, tones);
+  for (const part of parts) part.dispose();
+  hullCache.set(key, geom);
+  return geom;
+}
+function addShipMesh(board: Board, ship: { size: number; cells: number[] }, kind: "own" | "wreck" | "draft", shaped = false): Mesh {
+  if (shaped) {
+    const coords = ship.cells.map((cell) => cellToXY(cell, board.gridSize));
+    const x = Math.min(...coords.map((c) => c.x));
+    const y = Math.min(...coords.map((c) => c.y));
+    const mesh = new Mesh(shapedHull(coords.map((c) => ({ x: c.x - x, y: c.y - y })), board.cell), shipMaterial(kind));
+    mesh.userData.sharedGeo = true;
+    mesh.castShadow = kind !== "draft";
+    mesh.receiveShadow = kind === "own";
+    mesh.position.set(-board.half + (x + 0.5) * board.cell, 0.1, -board.half + (y + 0.5) * board.cell);
+    board.group.add(mesh);
+    return mesh;
+  }
   const mesh = new Mesh(hullGeometry(ship.size, !!look?.detailed), shipMaterial(kind));
   mesh.userData.sharedGeo = true;
   mesh.castShadow = kind !== "draft";
@@ -805,7 +849,8 @@ export function syncFromState(state: Any, viewer: string, mode: "placement" | "b
   if (!me || !boards) return;
   const ownBoard = mode === "placement" ? boards.main : boards.side;
   const targetBoard = mode === "placement" ? boards.side : boards.main;
-  for (const ship of me.ships) ownShips.push(addShipMesh(ownBoard, ship, ship.sunk ? "wreck" : "own"));
+  const shaped = new Set(state.fleet.filter((ship: Any) => ship.shape).map((ship: Any) => ship.id));
+  for (const ship of me.ships) ownShips.push(addShipMesh(ownBoard, ship, ship.sunk ? "wreck" : "own", shaped.has(ship.id)));
   for (const foe of state.players) {
     if (foe.id === me.id) continue;
     for (const [cellStr, result] of Object.entries(foe.shotsFired[me.id] || {})) addMarker(ownBoard, Number(cellStr), result as string);
@@ -816,7 +861,7 @@ export function syncFromState(state: Any, viewer: string, mode: "placement" | "b
       for (const [cellStr, result] of Object.entries(me.shotsFired[foe.id] || {})) addMarker(targetBoard, Number(cellStr), result as string);
       for (const ship of foe.ships) {
         const key = foe.id + ":" + ship.id;
-        if (ship.sunk && !enemyShips.has(key)) enemyShips.set(key, addShipMesh(targetBoard, ship, "wreck"));
+        if (ship.sunk && !enemyShips.has(key)) enemyShips.set(key, addShipMesh(targetBoard, ship, "wreck", shaped.has(ship.id)));
       }
     }
   }
@@ -851,9 +896,8 @@ export function showDraftPlacements(fleet: Any[], placements: Map<string, Any>, 
   for (const pl of placements.values()) {
     const def = fleet.find((f) => f.id === pl.shipId);
     if (!def) continue;
-    const cells: number[] = [];
-    for (let i = 0; i < def.size; i++) cells.push(pl.dir === "h" ? pl.y * gridSize + pl.x + i : (pl.y + i) * gridSize + pl.x);
-    draftShips.push(addShipMesh(board, { size: def.size, cells }, "draft"));
+    const cells = shipCells(def, pl.x, pl.y, pl.dir, gridSize);
+    if (cells) draftShips.push(addShipMesh(board, { size: def.size, cells }, "draft", !!def.shape));
   }
 }
 

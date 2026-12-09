@@ -5,7 +5,7 @@
 // as a signed-out offscreen run (--render-check) that drives the real UI.
 // Also checks that the committed web index (starhermit-files.json) matches
 // the files, i.e. that `npm run package` ran after the last change. STARHERMIT
-// names the runtime (default: the published 1.47.0 Linux runtime under
+// names the runtime (default: the published game-pinned Linux runtime under
 // ~/sh/runtime); TSC the TypeScript compiler (default ~/sh/runtime/ts).
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
@@ -15,7 +15,8 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = join(dirname(fileURLToPath(import.meta.url)), '..');
-const fallback = join(homedir(), 'sh/runtime/1.55.0/starhermit-1.55.0-linux-x86_64/starhermit');
+const version = /^engine\.version=(.+)$/m.exec(readFileSync(join(root, 'starhermit.txt'), 'utf8'))?.[1];
+const fallback = join(homedir(), `sh/runtime/${version}/starhermit-${version}-linux-x86_64/starhermit`);
 const exe = process.env.STARHERMIT || (existsSync(fallback) ? fallback : null);
 const tsc = process.env.TSC || join(homedir(), 'sh/runtime/ts/node_modules/.bin/tsc');
 let failed = 0;

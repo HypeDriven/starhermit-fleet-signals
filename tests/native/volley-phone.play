@@ -1,0 +1,38 @@
+# viewport 390x844@3
+until 600 FLEET SIGNALS
+frames 30
+touch =Play
+until 120 Practice Skirmish
+frames 20
+touch =Shot rule
+until 100 =Chosen volley
+touch =Chosen volley
+until 60 Choose two or three coordinates before firing.
+frames 20
+touch =Launch
+until 300 Deploy your fleet
+frames 20
+touch =Auto-deploy
+frames 15
+touch =Confirm deployment
+until 600 Your turn
+frames 90
+touch =3 shots
+until 60 Fire volley (0/3)
+touch 143 324
+until 60 Fire volley (1/3)
+touch 171 327
+until 60 Fire volley (2/3)
+touch 198 331
+until 60 Fire volley (3/3)
+save volley-queued
+touch =Fire volley (3/3)
+until 60 Signal Officer's turn
+until 600 Your turn
+frames 70
+touch =Toggle fleet panel
+until 60 Your shots
+save volley-fired
+touch =Toggle fleet panel
+until 60 Fire volley (0/2)
+save volley-next-turn

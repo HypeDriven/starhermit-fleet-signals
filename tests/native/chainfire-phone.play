@@ -1,0 +1,27 @@
+# viewport 390x844@3
+until 600 FLEET SIGNALS
+frames 30
+touch =Play
+until 120 Practice Skirmish
+frames 20
+touch =Shot rule
+until 100 =Chainfire
+touch =Chainfire
+until 60 A hit earns another shot.
+frames 20
+touch =Launch
+until 300 Deploy your fleet
+frames 20
+touch =Auto-deploy
+frames 15
+touch =Confirm deployment
+until 600 Your turn
+repeat 2400 until Your turn · Chainfire
+  frames 65
+  touch =Hint (H)
+  frames 8
+  touch Fire
+  frames 50
+  until 600 Your turn
+end
+save chainfire-retained-turn

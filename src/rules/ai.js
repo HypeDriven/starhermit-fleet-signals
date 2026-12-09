@@ -4,7 +4,7 @@
  * quality, never the rules.
  */
 import {
-  listLegalActions, cellToXY, xyToCell, getPlayer, alivePlayers,
+  listLegalActions, cellToXY, xyToCell, getPlayer, hullOffsets, volleySize, strikeCells,
 } from './engine.js';
 
 /** Pick the AI's next command for the current state. */
@@ -31,8 +31,25 @@ export function chooseCommand(state, playerId, rng) {
     }
   }
 
+  if (state.mechanics.volley) {
+    const count = 3;
+    const size = volleySize(state, me, getPlayer(state, chosen.targetId), count);
+    const cells = [];
+    let available = chosen.cells;
+    for (let i = 0; i < size; i++) {
+      const cell = pickCell(state, me, chosen.targetId, available, difficulty, rng);
+      cells.push(cell);
+      available = available.filter((candidate) => candidate !== cell);
+    }
+    return { type: 'volley', playerId, targetId: chosen.targetId, count, cells };
+  }
   const cell = pickCell(state, me, chosen.targetId, chosen.cells, difficulty, rng);
   const { x, y } = cellToXY(cell, state.gridSize);
+  if (state.mechanics.commander && !me.strikeUsed && me.shotsUsed >= 6) {
+    // Spend the commander strike once the search is under way: a line of three through the chosen cell.
+    const sx = Math.min(x, state.gridSize - 3);
+    if (strikeCells(state, 'airstrike', sx, y, 'h')) return { type: 'strike', playerId, targetId: chosen.targetId, kind: 'airstrike', x: sx, y, dir: 'h' };
+  }
   return { type: 'fire', playerId, targetId: chosen.targetId, x, y };
 }
 
@@ -63,12 +80,12 @@ function pickCell(state, me, targetId, legalCells, difficulty, rng) {
   }
   // hard: extend along known hit lines before radiating.
   if (difficulty === 'hard' && unsunkHitCells.length >= 2) {
-    const line = lineExtension(unsunkHitCells, fired, size);
+    const line = lineExtension(unsunkHitCells, fired, size).filter((c) => legalCells.includes(c));
     if (line.length) return line[rng.int(line.length)];
   }
   if (candidates.size) {
-    const arr = [...candidates];
-    return arr[rng.int(arr.length)];
+    const arr = [...candidates].filter((c) => legalCells.includes(c));
+    if (arr.length) return arr[rng.int(arr.length)];
   }
   if (difficulty === 'hard') {
     // parity + probability density over remaining ship shapes
@@ -114,20 +131,23 @@ function lineExtension(hitCells, fired, size) {
 /** Probability-density hunt: score each legal cell by placements covering it. */
 function densityPick(state, target, fired, legalCells, rng) {
   const size = state.gridSize;
-  const remaining = target.ships.filter((s) => !s.sunk).map((s) => s.size);
+  const remaining = target.ships.filter((s) => !s.sunk).map((s) => state.fleet.find((def) => def.id === s.id) || s);
   const scores = new Map(legalCells.map((c) => [c, 0]));
-  for (const len of remaining) {
+  // Wrecks are shown on the chart: no surviving hull lies on one, and their hits are spent.
+  const wrecks = new Set(target.ships.filter((s) => s.sunk).flatMap((s) => s.cells));
+  for (const ship of remaining) {
     for (const dir of ['h', 'v']) {
+      const offsets = hullOffsets(ship, dir);
       for (let y = 0; y < size; y++) {
         for (let x = 0; x < size; x++) {
           const cells = [];
           let ok = true;
-          for (let i = 0; i < len; i++) {
-            const cx = dir === 'h' ? x + i : x;
-            const cy = dir === 'h' ? y : y + i;
+          for (const [dx, dy] of offsets) {
+            const cx = x + dx;
+            const cy = y + dy;
             if (cx >= size || cy >= size) { ok = false; break; }
             const c = xyToCell(cx, cy, size);
-            if (fired[c] === 'miss' || fired[c] === 'mine') { ok = false; break; }
+            if (fired[c] === 'miss' || fired[c] === 'mine' || wrecks.has(c)) { ok = false; break; }
             cells.push(c);
           }
           if (!ok) continue;
@@ -147,12 +167,14 @@ function densityPick(state, target, fired, legalCells, rng) {
 }
 
 /** Hint for the human player: reuse the hard AI's pick without consuming it. */
-export function suggestTarget(state, playerId) {
+export function suggestTarget(state, playerId, reserved = []) {
   const legal = listLegalActions(state, playerId);
   const fire = legal.find((a) => a.type === 'fire');
   if (!fire) return null;
+  const available = fire.cells.filter((c) => !reserved.includes(c));
+  if (!available.length) return null;
   const me = getPlayer(state, playerId);
   const stream = { int: (n) => 0, next: () => 0 }; // deterministic, no randomness spent
-  const cell = pickCell(state, me, fire.targetId, fire.cells, 'hard', stream);
+  const cell = pickCell(state, me, fire.targetId, available, 'hard', stream);
   return { targetId: fire.targetId, cell, ...cellToXY(cell, state.gridSize) };
 }

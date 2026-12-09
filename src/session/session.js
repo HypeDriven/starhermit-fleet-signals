@@ -41,11 +41,13 @@ export class GameSession {
   command(cmd) {
     if (!cmd.id) cmd.id = E.makeCommandId(this.mode);
     const wasBattle = this.state.phase === 'battle';
-    if (this.assists.undo && !this.state.players.find((p) => p.id === cmd.playerId)?.isAI) {
-      this.undoStack.push(E.serializeState(this.state));
+    const snapshot = wasBattle && this.assists.undo && !this.state.players.find((p) => p.id === cmd.playerId)?.isAI
+      ? E.serializeState(this.state) : null;
+    const { events, duplicate } = E.applyCommand(this.state, cmd);
+    if (snapshot && !duplicate) {
+      this.undoStack.push({ snapshot, replayLength: this.replay.commands.length });
       if (this.undoStack.length > 64) this.undoStack.shift();
     }
-    const { events, duplicate } = E.applyCommand(this.state, cmd);
     if (!duplicate) E.recordReplayStep(this.replay, cmd, this.state);
     if (!wasBattle && this.state.phase === 'battle' && this.startedAt === null) {
       this.startedAt = clock();
@@ -91,20 +93,31 @@ export class GameSession {
     return this.aiStreams.get(playerId);
   }
 
-  hint(playerId) {
+  hint(playerId, reserved = []) {
     if (!this.assists.hints) return null;
-    return suggestTarget(this.state, playerId);
+    return suggestTarget(this.state, playerId, reserved);
   }
 
   /** Practice assist: revert to the snapshot before the last human command. */
   undo() {
-    if (!this.assists.undo || this.undoStack.length === 0) return false;
-    this.state = E.deserializeState(this.undoStack.pop());
+    if (!this.canUndo()) return false;
+    const entry = this.undoStack.pop();
+    this.state = E.deserializeState(typeof entry === 'string' ? entry : entry.snapshot);
+    const replayLength = typeof entry === 'string'
+      ? this.replay.stateHashes.map((step) => step.hash).lastIndexOf(E.hashState(this.state)) + 1
+      : entry.replayLength;
+    if (replayLength > 0) {
+      this.replay.commands.length = replayLength;
+      this.replay.stateHashes.length = replayLength;
+    }
+    this.lastEvents = [];
     return true;
   }
 
   canUndo() {
-    return this.assists.undo && this.undoStack.length > 0 && this.state.phase !== 'finished';
+    if (!this.assists.undo || this.state.phase !== 'battle') return false;
+    const entry = this.undoStack[this.undoStack.length - 1];
+    return typeof entry === 'string' ? E.deserializeState(entry).phase === 'battle' : !!entry;
   }
 
   elapsedMs() {
@@ -126,6 +139,11 @@ export class GameSession {
         elapsedMs: this.elapsedMs(),
       };
     });
+  }
+
+  /** Medals earned by one player this match (replayed from the command log). */
+  medals(playerId = this.localPlayerId) {
+    return E.matchMedals(this.config, this.replay, playerId);
   }
 
   serialize() {

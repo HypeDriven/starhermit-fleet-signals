@@ -1,0 +1,28 @@
+# Hosted Table knockout: four captains signal ready, and the first duel opens
+# with captains 1 and 2 behind the "Pass the chart" card.
+until 600 FLEET SIGNALS
+frames 30
+click =Hosted Table
+until 120 Local pass-and-play
+frames 10
+click =Knockout of four or eight
+until 60 Knockout: captains meet in pairs
+frames 10
+click =Not ready
+frames 10
+click =Not ready
+frames 10
+click =Not ready
+frames 10
+click =Not ready
+frames 10
+save knockout-lobby
+click =Start match
+until 300 Deploy your fleet
+frames 20
+key KeyA 1
+frames 10
+click =Confirm deployment
+until 120 Pass the chart
+frames 10
+save knockout-duel

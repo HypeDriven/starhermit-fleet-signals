@@ -37,6 +37,13 @@ export const FLEETS = {
     { id: 'dart', name: 'Dart Scout', size: 2 },
     { id: 'dart2', name: 'Dart Scout', size: 2 },
   ],
+  breakwater: [
+    { id: 'prow', name: 'Prow Tender', size: 4, shape: [[0, 0], [1, 0], [2, 0], [0, 1]] },
+    { id: 'broadbeam', name: 'Broadbeam Monitor', size: 4, shape: [[0, 0], [1, 0], [0, 1], [1, 1]] },
+    { id: 'lancer', name: 'Lancer Frigate', size: 3 },
+    { id: 'skiff', name: 'Skiff Runner', size: 3 },
+    { id: 'dart', name: 'Dart Scout', size: 2 },
+  ],
 };
 
 export const GRID_SIZES = { small: 6, standard: 8, large: 10 };
@@ -108,6 +115,14 @@ export function createMatch(config) {
   if (gridSize < 4 || gridSize > 12) throw new RuleError('malformed', 'grid size out of range');
   const fleet = (FLEETS[config.fleetId || 'standard'] || FLEETS.standard).map((s) => ({ ...s }));
   const mechanics = { ...DEFAULT_MECHANICS, ...(config.mechanics || {}) };
+  if ((mechanics.chainfire && (mechanics.salvo || mechanics.volley)) ||
+      (mechanics.volley && (mechanics.salvo || players.length !== 2))) {
+    throw new RuleError('malformed', 'incompatible shot rules');
+  }
+
+  if (mechanics.commander && (mechanics.salvo || mechanics.chainfire || mechanics.volley || players.length !== 2)) {
+    throw new RuleError('malformed', 'incompatible shot rules');
+  }
 
   const totalCells = gridSize * gridSize;
   const fleetCells = fleet.reduce((a, s) => a + s.size, 0);
@@ -157,11 +172,20 @@ function rulesStream(state, label) {
 /* placement                                                           */
 /* ------------------------------------------------------------------ */
 
-function shipCells(x, y, dir, size, gridSize) {
+/** Local footprint anchored to the top-left of its bounding rectangle. */
+export function hullOffsets(ship, dir) {
+  if (!ship.shape) return Array.from({ length: ship.size }, (_, i) => dir === 'h' ? [i, 0] : [0, i]);
+  if (dir === 'h') return ship.shape;
+  const bottom = Math.max(...ship.shape.map(([, y]) => y));
+  return ship.shape.map(([x, y]) => [bottom - y, x]);
+}
+
+export function shipCells(ship, x, y, dir, gridSize) {
+  if (!Number.isInteger(x) || !Number.isInteger(y)) return null;
   const cells = [];
-  for (let i = 0; i < size; i++) {
-    const cx = dir === 'h' ? x + i : x;
-    const cy = dir === 'h' ? y : y + i;
+  for (const [dx, dy] of hullOffsets(ship, dir)) {
+    const cx = x + dx;
+    const cy = y + dy;
     if (cx < 0 || cy < 0 || cx >= gridSize || cy >= gridSize) return null;
     cells.push(xyToCell(cx, cy, gridSize));
   }
@@ -189,7 +213,7 @@ export function validatePlacement(fleet, placements, gridSize, mechanics, mines 
   for (const def of fleet) {
     const pl = byId.get(def.id);
     if (!pl) return { ok: false, reason: 'placement-shape' };
-    const cells = shipCells(pl.x, pl.y, pl.dir, def.size, gridSize);
+    const cells = shipCells(def, pl.x, pl.y, pl.dir, gridSize);
     if (!cells) return { ok: false, reason: 'placement-out-of-bounds' };
     for (const c of cells) {
       if (occupied.has(c)) return { ok: false, reason: 'placement-overlap' };
@@ -222,7 +246,7 @@ export function autoPlaceFleet(gridSize, fleet, mechanics, mines, rng) {
   const occupied = new Set();
 
   const fits = (def, cand) => {
-    const cells = shipCells(cand.x, cand.y, cand.dir, def.size, gridSize);
+    const cells = shipCells(def, cand.x, cand.y, cand.dir, gridSize);
     if (!cells) return null;
     for (const c of cells) {
       if (occupied.has(c) || mineSet.has(c)) return null;
@@ -243,11 +267,13 @@ export function autoPlaceFleet(gridSize, fleet, mechanics, mines, rng) {
 
   for (const def of ordered) {
     let cells = null;
+    let placement;
     for (let attempt = 0; attempt < 500 && !cells; attempt++) {
-      cells = fits(def, {
+      placement = {
         shipId: def.id, x: rng.int(gridSize), y: rng.int(gridSize),
         dir: rng.next() < 0.5 ? 'h' : 'v',
-      });
+      };
+      cells = fits(def, placement);
     }
     if (!cells) {
       // deterministic fallback scan
@@ -255,14 +281,15 @@ export function autoPlaceFleet(gridSize, fleet, mechanics, mines, rng) {
       for (let y = 0; y < gridSize; y++) {
         for (let x = 0; x < gridSize; x++) {
           for (const dir of ['h', 'v']) {
-            cells = fits(def, { shipId: def.id, x, y, dir });
+            placement = { shipId: def.id, x, y, dir };
+            cells = fits(def, placement);
             if (cells) break outer;
           }
         }
       }
     }
     if (!cells) return null; // grid genuinely cannot host the fleet
-    placements.push({ shipId: def.id, x: cellToXY(cells[0], gridSize).x, y: cellToXY(cells[0], gridSize).y, dir: cells.length > 1 ? (cells[1] - cells[0] === 1 ? 'h' : 'v') : 'h' });
+    placements.push(placement);
     for (const c of cells) occupied.add(c);
   }
   // restore original fleet order for stable command payloads
@@ -316,6 +343,9 @@ export function listLegalActions(state, playerId) {
     const cells = legalFireCells(state, player, t);
     if (cells.length) actions.push({ type: 'fire', targetId: t.id, cells });
   }
+  if (state.mechanics.commander && !player.strikeUsed && actions.length) {
+    actions.push({ type: 'strike', targetId: actions[0].targetId, kinds: STRIKE_KINDS.slice() });
+  }
   if (actions.length === 0) actions.push({ type: 'pass' });
   actions.push({ type: 'annotate' });
   actions.push({ type: 'resign' });
@@ -365,6 +395,8 @@ export function applyCommand(state, cmd) {
     case 'place': cmdPlace(state, player, cmd, events, false); break;
     case 'auto-place': cmdPlace(state, player, cmd, events, true); break;
     case 'fire': cmdFire(state, player, cmd, events); break;
+    case 'volley': cmdVolley(state, player, cmd, events); break;
+    case 'strike': cmdStrike(state, player, cmd, events); break;
     case 'pass': cmdPass(state, player, events); break;
     case 'resign': cmdResign(state, player, events); break;
     case 'annotate': cmdAnnotate(state, player, cmd, events); break;
@@ -419,21 +451,114 @@ function shotsForTurn(state, player) {
   return Math.max(1, shipsRemaining(player));
 }
 
-function cmdFire(state, player, cmd, events) {
+function fireTarget(state, player, targetId) {
   if (state.phase !== 'battle') throw noteInvalid(state, player.id, new RuleError('phase', 'not in battle phase'));
   if (currentPlayer(state).id !== player.id) throw noteInvalid(state, player.id, new RuleError('not-your-turn', 'wait for your turn'));
   if (!player.alive) throw new RuleError('not-legal', 'eliminated players cannot fire');
-  const target = getPlayer(state, cmd.targetId);
+  const target = getPlayer(state, targetId);
   if (!target) throw new RuleError('unknown-target', 'no such target');
   if (target.id === player.id) throw noteInvalid(state, player.id, new RuleError('not-legal', 'cannot target yourself'));
   if (!target.alive) throw noteInvalid(state, player.id, new RuleError('target-not-alive', 'that fleet is already sunk'));
+  return target;
+}
+
+function cmdFire(state, player, cmd, events) {
+  const target = fireTarget(state, player, cmd.targetId);
+  if (state.mechanics.volley) throw noteInvalid(state, player.id, new RuleError('volley-required', 'submit a complete volley'));
   const { x, y } = cmd;
   if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= state.gridSize || y >= state.gridSize) {
     throw noteInvalid(state, player.id, new RuleError('cell-out-of-bounds', 'coordinate off the chart'));
   }
   const cell = xyToCell(x, y, state.gridSize);
+  if (cell in (player.shotsFired[target.id] || {})) {
+    throw noteInvalid(state, player.id, new RuleError('cell-already-targeted', 'already fired there'));
+  }
+  const result = resolveShot(state, player, target, cell, events);
+  if (state.phase === 'finished') return;
+  if (state.mechanics.chainfire && (result === 'hit' || result === 'sunk') &&
+      (!state.mechanics.moveLimit || player.shotsUsed < state.mechanics.moveLimit)) return;
+  state.pendingShots -= 1;
+  if (state.pendingShots <= 0) finishTurn(state, events);
+}
+
+/** A volley can use the remaining fresh coordinates or shot allowance when fewer than requested remain. */
+export function volleySize(state, player, target, count) {
+  const allowance = state.mechanics.moveLimit ? state.mechanics.moveLimit - player.shotsUsed : count;
+  return Math.min(legalFireCells(state, player, target).length, count, Math.max(0, allowance));
+}
+
+function cmdVolley(state, player, cmd, events) {
+  const target = fireTarget(state, player, cmd.targetId);
+  const { count, cells } = cmd;
+  if (!state.mechanics.volley || (count !== 2 && count !== 3) || !Array.isArray(cells) ||
+      !cells.length || cells.length !== volleySize(state, player, target, count)) {
+    throw noteInvalid(state, player.id, new RuleError('volley-size', 'choose two or three fresh coordinates'));
+  }
+  const legal = new Set(legalFireCells(state, player, target));
+  for (const cell of cells) {
+    if (!legal.delete(cell)) {
+      throw noteInvalid(state, player.id, new RuleError('cell-already-targeted', 'volley coordinates must be distinct and fresh'));
+    }
+  }
+  for (const cell of cells) {
+    resolveShot(state, player, target, cell, events);
+    if (state.phase === 'finished') return;
+    if (state.mechanics.moveLimit && player.shotsUsed >= state.mechanics.moveLimit) break;
+  }
+  finishTurn(state, events);
+}
+
+export const STRIKE_KINDS = ['airstrike', 'torpedo', 'bombardment'];
+
+/**
+ * Cells a commander strike covers from (x, y): airstrike = a line of three,
+ * torpedo = a straight run to the chart edge, bombardment = a 2x2 cluster
+ * with (x, y) top-left. dir is 'h' (rightwards) or 'v' (downwards). Null when
+ * the pattern leaves the chart.
+ */
+export function strikeCells(state, kind, x, y, dir) {
+  const g = state.gridSize;
+  if (!Number.isInteger(x) || !Number.isInteger(y) || x < 0 || y < 0 || x >= g || y >= g) return null;
+  const dx = dir === 'v' ? 0 : 1;
+  const dy = dir === 'v' ? 1 : 0;
+  const cells = [];
+  if (kind === 'airstrike') {
+    for (let i = 0; i < 3; i++) cells.push([x + dx * i, y + dy * i]);
+  } else if (kind === 'torpedo') {
+    for (let i = 0; x + dx * i < g && y + dy * i < g; i++) cells.push([x + dx * i, y + dy * i]);
+  } else if (kind === 'bombardment') {
+    cells.push([x, y], [x + 1, y], [x, y + 1], [x + 1, y + 1]);
+  } else return null;
+  if (cells.some(([cx, cy]) => cx >= g || cy >= g)) return null;
+  return cells.map(([cx, cy]) => xyToCell(cx, cy, g));
+}
+
+function cmdStrike(state, player, cmd, events) {
+  const target = fireTarget(state, player, cmd.targetId);
+  if (!state.mechanics.commander) throw noteInvalid(state, player.id, new RuleError('not-legal', 'no commander strike in this match'));
+  if (player.strikeUsed) throw noteInvalid(state, player.id, new RuleError('strike-used', 'the commander strike is spent'));
+  const dir = cmd.dir === 'v' ? 'v' : 'h';
+  const pattern = strikeCells(state, cmd.kind, cmd.x, cmd.y, dir);
+  if (!pattern) throw noteInvalid(state, player.id, new RuleError('cell-out-of-bounds', 'the strike leaves the chart'));
+  const fired = player.shotsFired[target.id] || {};
+  let fresh = pattern.filter((c) => !(c in fired));
+  if (state.mechanics.moveLimit) fresh = fresh.slice(0, Math.max(0, state.mechanics.moveLimit - player.shotsUsed));
+  if (!fresh.length) throw noteInvalid(state, player.id, new RuleError('cell-already-targeted', 'every coordinate there is already fired on'));
+  player.strikeUsed = true;
+  events.push({ type: 'strike', by: player.id, targetId: target.id, kind: cmd.kind, cells: fresh });
+  state.log.push({ tick: state.tick, text: `${player.name} calls a ${cmd.kind}.` });
+  for (const cell of fresh) {
+    const result = resolveShot(state, player, target, cell, events);
+    if (state.phase === 'finished') return;
+    if (cmd.kind === 'torpedo' && result !== 'miss') break;
+    if (state.mechanics.moveLimit && player.shotsUsed >= state.mechanics.moveLimit) break;
+  }
+  finishTurn(state, events);
+}
+
+function resolveShot(state, player, target, cell, events) {
+  const { x, y } = cellToXY(cell, state.gridSize);
   const fired = (player.shotsFired[target.id] = player.shotsFired[target.id] || {});
-  if (cell in fired) throw noteInvalid(state, player.id, new RuleError('cell-already-targeted', 'already fired there'));
 
   player.shotsUsed += 1;
   let result = 'miss';
@@ -506,13 +631,13 @@ function cmdFire(state, player, cmd, events) {
     }
   }
 
-  // Turn advancement.
-  state.pendingShots -= 1;
-  if (state.pendingShots <= 0) {
-    advanceTurn(state);
-    state.pendingShots = shotsForTurn(state, currentPlayer(state));
-    events.push({ type: 'turn', playerId: currentPlayer(state).id });
-  }
+  return result;
+}
+
+function finishTurn(state, events) {
+  advanceTurn(state);
+  state.pendingShots = shotsForTurn(state, currentPlayer(state));
+  events.push({ type: 'turn', playerId: currentPlayer(state).id });
 }
 
 function advanceTurn(state) {
@@ -645,6 +770,48 @@ export function starRating({ won, shotsUsed, accuracy, par }) {
   if (Number.isFinite(par) && shotsUsed <= par) stars += 1;
   if (accuracy >= 0.6) stars += 1;
   return stars;
+}
+
+/**
+ * Match medals: a per-duel checklist for one player, derived by replaying the
+ * recorded commands, so nothing is added to saved state or the state hash.
+ *   longest-first  — won, and the first ship you sank was the longest in that fleet.
+ *   no-miss        — won, with at least one shot and not one miss or mine.
+ *   unscathed      — won without losing a single ship.
+ * Returns [{ key, label }] in a stable order; empty unless the match was won.
+ */
+export const MEDALS = [
+  { key: 'longest-first', label: 'Longest First' },
+  { key: 'no-miss', label: 'Dead Eye' },
+  { key: 'unscathed', label: 'Unscathed' },
+];
+
+export function matchMedals(config, envelope, playerId) {
+  const state = createMatch(config);
+  let firstSunk = null;
+  for (const cmd of envelope.commands) {
+    const before = new Set();
+    for (const q of state.players) if (q.id !== playerId) for (const s of q.ships) if (s.sunk) before.add(s);
+    try { applyCommand(state, cmd); } catch (err) { if (!(err instanceof RuleError)) throw err; }
+    if (firstSunk === null) {
+      const ships = state.players.filter((q) => q.id !== playerId).flatMap((q) => q.ships.map((s) => ({ s, q })));
+      const fresh = ships.filter(({ s }) => s.sunk && !before.has(s));
+      if (fresh.length && cmd.playerId === playerId) {
+        firstSunk = fresh[0];
+      }
+    }
+  }
+  const me = getPlayer(state, playerId);
+  if (!me || state.winner !== playerId) return [];
+  const earned = new Set();
+  if (firstSunk) {
+    const longest = Math.max(...firstSunk.q.ships.map((s) => s.size));
+    if (firstSunk.s.size === longest) earned.add('longest-first');
+  }
+  const fired = Object.values(me.shotsFired).flatMap((f) => Object.values(f));
+  if (fired.length > 0 && fired.every((r) => r === 'hit')) earned.add('no-miss');
+  if (me.ships.length > 0 && me.ships.every((s) => !s.sunk)) earned.add('unscathed');
+  return MEDALS.filter((m) => earned.has(m.key));
 }
 
 /* ------------------------------------------------------------------ */

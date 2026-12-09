@@ -49,6 +49,7 @@ export function logText(text: string): string {
     if (m[4] === undefined) return T("{name} fires on {cell} — a mine! Extra charge spent.", { name, cell: m[2]! });
     return T("{name} fires on {cell} — {ship} sunk!", { name, cell: m[2]!, ship: pname(m[4]) });
   }
+  if ((m = /^(.*) calls a (airstrike|torpedo|bombardment)\.$/.exec(t))) return T("{name} calls the {kind}.", { name: pname(m[1]), kind: T(STRIKE_NAMES[m[2] as keyof typeof STRIKE_NAMES]) });
   if ((m = /^(.*)'s fleet has been destroyed\.$/.exec(t))) return T("{name}'s fleet has been destroyed.", { name: pname(m[1]) });
   if ((m = /^(.*) strikes their colours\.$/.exec(t))) return T("{name} strikes their colours.", { name: pname(m[1]) });
   if ((m = /^Match drawn — (.*)\.$/.exec(t))) return T("Match drawn — {reason}.", { reason: reasonText(m[1]!) });
@@ -72,6 +73,16 @@ export type Modal =
   | { kind: "results" };
 export interface Placement { placements: Map<string, Any>; selectedShipId: string | null; dir: "h" | "v" }
 export interface Seat { id: string; name: string; ready: boolean }
+export const SHOT_RULES = [
+  { name: N("Single shots"), description: N("Classic duel — alternate single shots"), mechanics: {}, id: "duel" },
+  { name: N("Chainfire"), description: N("A hit earns another shot. A miss ends the turn."), mechanics: { chainfire: true }, id: "chainfire" },
+  { name: N("Chosen volley"), description: N("Choose two or three coordinates before firing. Then pass the turn."), mechanics: { volley: true }, id: "volley" },
+  { name: N("Commander strike"), description: N("Single shots, plus one commander strike per side: spend a turn on a line of three, a torpedo run or a 2×2 cluster."), mechanics: { commander: true }, id: "commander" },
+] as const;
+export const PRACTICE_FLEETS = [
+  { id: "standard", label: N("Standard fleet") },
+  { id: "breakwater", label: N("Breakwater fleet") },
+] as const;
 
 export const app = {
   screen: "title" as Screen,
@@ -89,6 +100,10 @@ export const app = {
   placement: null as Placement | null,
   cursorCell: null as number | null,
   selectedCell: null as number | null,
+  volleyCount: 2 as 2 | 3,
+  volleyCells: [] as number[],
+  strikeKind: null as null | "airstrike" | "torpedo" | "bombardment",
+  strikeDir: "h" as "h" | "v",
   annotateMode: false,
   inputLocked: false,
   paused: false,
@@ -97,6 +112,9 @@ export const app = {
   lesson: null as null | { def: Any; stepIdx: number },
   lessonConfig: null as Any,
   lobbySeats: null as Seat[] | null,
+  lobbyKnockout: false,
+  /** A running knockout: the round's captains in pairing order, the duel's winners so far, the duel being played. */
+  bracket: null as null | { size: number; round: number; rounds: number; queue: Seat[]; winners: Seat[]; duel: number; recorded: boolean; champion: Seat | null },
   countdown: null as null | { n: number },
   lastResult: null as Any,
   lbLine: null as string | null,
@@ -187,6 +205,7 @@ export function closeModal(): void {
 // ------------------------------------------------------------------ title and menus
 export function showTitle(): void {
   sessionTeardown();
+  app.bracket = null;
   app.phase = "menu";
   app.modals = [];
   render.setView("title");
@@ -217,9 +236,17 @@ export function showLobby(): void {
   go("lobby");
   announce(T("Hosted table lobby. Set names, signal ready, and start."));
 }
+export function lobbyMax(): number { return app.lobbyKnockout ? 8 : 4; }
+export function toggleKnockout(): void {
+  app.lobbyKnockout = !app.lobbyKnockout;
+  const seats = app.lobbySeats!;
+  if (app.lobbyKnockout) while (seats.length < 4) lobbyAdd();
+  else seats.splice(4);
+  play("ui-press");
+}
 export function lobbyAdd(): void {
   const seats = app.lobbySeats!;
-  if (seats.length >= 4) return;
+  if (seats.length >= lobbyMax()) return;
   // Seat ids must stay unique after removals, or createMatch rejects the roster with 'duplicate player id'.
   let n = 1;
   while (seats.some((s) => s.id === "p" + n)) n += 1;
@@ -228,8 +255,47 @@ export function lobbyAdd(): void {
 export function lobbyStart(): void {
   const seats = app.lobbySeats!;
   if (!seats.every((s) => s.ready)) { toast(T("Every captain must signal ready."), true); play("invalid"); return; }
+  if (app.lobbyKnockout) {
+    if (seats.length !== 4 && seats.length !== 8) { toast(T("A knockout needs four or eight captains."), true); play("invalid"); return; }
+    play("ui-press");
+    app.bracket = { size: seats.length, round: 1, rounds: seats.length === 8 ? 3 : 2, queue: seats.map((q) => ({ ...q })), winners: [], duel: 0, recorded: false, champion: null };
+    playDuel();
+    return;
+  }
+  app.bracket = null;
   play("ui-press");
   startMatch("hosted", null, { seats });
+}
+/** The knockout's next duel: the pair at the head of this round's queue. */
+function playDuel(): void {
+  const b = app.bracket!;
+  b.recorded = false;
+  startMatch("hosted", null, { seats: [b.queue[b.duel * 2]!, b.queue[b.duel * 2 + 1]!].map((q) => ({ ...q, ready: true })) });
+}
+export function bracketInfo(): null | { label: string; next: boolean; champion: string | null } {
+  const b = app.bracket;
+  if (!b) return null;
+  const duels = b.queue.length / 2;
+  return { label: T("Knockout — round {r} of {n}, duel {d} of {m}", { r: b.round, n: b.rounds, d: b.duel + 1, m: duels }), next: !b.champion, champion: b.champion ? b.champion.name : null };
+}
+/** Record the finished duel's winner; the last duel of the last round crowns the champion. */
+function bracketRecord(): void {
+  const b = app.bracket;
+  const st = app.session?.state;
+  if (!b || !st || b.recorded || !st.winner) return;
+  b.recorded = true;
+  const seat = b.queue.find((q) => q.id === st.winner)!;
+  b.winners.push(seat);
+  if (b.duel + 1 < b.queue.length / 2) return;
+  if (b.winners.length === 1) { b.champion = seat; return; }
+}
+export function bracketAdvance(): void {
+  const b = app.bracket;
+  if (!b || b.champion) return;
+  app.modals = [];
+  if (b.duel + 1 < b.queue.length / 2) b.duel += 1;
+  else { b.queue = b.winners; b.winners = []; b.round += 1; b.duel = 0; }
+  playDuel();
 }
 
 export function copyInvite(): void {
@@ -259,6 +325,7 @@ export function sessionTeardown(): void {
   app.placement = null;
   app.cursorCell = null;
   app.selectedCell = null;
+  app.volleyCells = [];
   app.annotateMode = false;
   app.inputLocked = false;
   app.paused = false;
@@ -288,9 +355,10 @@ export function startMatch(mode: string, content: Any, opts: Any = {}): void {
   } else {
     config = {
       seed: content?.seed || ("practice-" + Math.floor(platform.nowMs()).toString(36)),
-      gridSize: content?.gridSize || 8,
-      fleetId: content?.fleetId || "standard",
-      mechanics: content?.mechanics || {},
+      gridSize: content?.gridSize || (mode === "practice" && opts.gridSize) || 8,
+      fleetId: mode === "practice" ? opts.fleetId || "standard" : content?.fleetId || "standard",
+      mechanics: mode === "practice" ? opts.mechanics || {} : content?.mechanics || {},
+      ...(mode === "practice" && opts.rulesetId ? { rulesetId: opts.rulesetId } : {}),
       contentId: content?.id || null,
       players: [
         { id: "you", name: doc().profile.name || "You" },
@@ -321,7 +389,17 @@ function enterMatchScreen(size: number): void {
 /** Re-launch options that keep the opponent and assists the player chose. */
 function retryOpts(): Any {
   if (!app.session) return {};
-  return { difficulty: app.session.config.players.find((p: Any) => p.isAI)?.difficulty, assists: { ...app.session.assists } };
+  const { players, fleetId, mechanics, rulesetId, gridSize } = app.session.config;
+  const seats = app.hotseat ? players.map((p: Any) => ({ id: p.id, name: p.name, ready: true })) : undefined;
+  return { seats, gridSize, difficulty: players.find((p: Any) => p.isAI)?.difficulty, assists: { ...app.session.assists }, fleetId, mechanics, rulesetId };
+}
+
+/** One press to a short duel: 6×6 patrol chart, fleet already deployed, hints and undo on. */
+export function quickMatch(): void {
+  play("ui-press");
+  startMatch("practice", null, { gridSize: 6, fleetId: "patrol", difficulty: "medium" });
+  app.session.command({ type: "auto-place", playerId: "you" });
+  afterPlacementComplete();
 }
 
 export function startLesson(lesson: Any): void {
@@ -368,6 +446,9 @@ export function objectiveSub(): string {
   if (app.mode === "daily") bits.push(T("Daily {date}", { date: platform.todayUTC() }));
   if (app.content?.name) bits.push(T(app.content.name));
   if (m.salvo) bits.push(T("salvo"));
+  if (m.chainfire) bits.push(T("Chainfire"));
+  if (m.volley) bits.push(T("Chosen volley"));
+  if (m.commander) bits.push(T("Commander strike"));
   if (m.moveLimit) bits.push(T("{n} shots", { n: m.moveLimit }));
   if (m.mineCount) bits.push(T("mines"));
   if (m.fog) bits.push(T("fog"));
@@ -388,6 +469,10 @@ export function hudLines(): { objective: string; turn: string; tone: "yours" | "
   const cur = st.players[st.currentPlayerIndex];
   const mine = cur.id === v;
   let turn = mine ? T("Your turn") : T("{name}'s turn", { name: pname(cur.name) });
+  if (mine && app.phase === "battle" && st.mechanics.chainfire && app.session.lastEvents.some((event: Any) =>
+    event.type === "shot" && event.by === v && (event.result === "hit" || event.result === "sunk"))) {
+    turn += " · " + T("Chainfire");
+  }
   if (st.mechanics.moveLimit > 0 && me) turn += " · " + T("{n} shots", { n: Math.max(0, st.mechanics.moveLimit - me.shotsUsed) });
   return { objective: T("Enemy fleet: {sunk}/{total} sunk", { sunk, total }), turn, tone: mine ? "yours" : "theirs" };
 }
@@ -414,17 +499,6 @@ function beginPlacement(): void {
 function nextPlacementSeat(): string | undefined {
   return app.session.state.players.find((p: Any) => !p.placed && p.alive)?.id;
 }
-function shipCellsFor(x: number, y: number, dir: "h" | "v", size: number): number[] | null {
-  const g = app.session.state.gridSize;
-  const cells: number[] = [];
-  for (let i = 0; i < size; i++) {
-    const cx = dir === "h" ? x + i : x;
-    const cy = dir === "h" ? y : y + i;
-    if (cx < 0 || cy < 0 || cx >= g || cy >= g) return null;
-    cells.push(cy * g + cx);
-  }
-  return cells;
-}
 function placementCandidateValid(shipId: string, cells: number[] | null): boolean {
   if (!cells) return false;
   const st = app.session.state;
@@ -432,7 +506,8 @@ function placementCandidateValid(shipId: string, cells: number[] | null): boolea
   const occupied = new Set<number>();
   for (const [otherId, pl] of app.placement!.placements) {
     if (otherId === shipId) continue;
-    for (const c of shipCellsFor(pl.x, pl.y, pl.dir, st.fleet.find((f: Any) => f.id === otherId).size) || []) occupied.add(c);
+    const def = st.fleet.find((f: Any) => f.id === otherId);
+    for (const c of E.shipCells(def, pl.x, pl.y, pl.dir, st.gridSize) || []) occupied.add(c);
   }
   for (const c of cells) {
     if (occupied.has(c)) return false;
@@ -458,8 +533,8 @@ function placementPick(cell: number): void {
   if (!pl) return;
   // picking up an already-placed ship?
   for (const [shipId, p] of pl.placements) {
-    const size = st.fleet.find((f: Any) => f.id === shipId).size;
-    const cells = shipCellsFor(p.x, p.y, p.dir, size);
+    const def = st.fleet.find((f: Any) => f.id === shipId);
+    const cells = E.shipCells(def, p.x, p.y, p.dir, st.gridSize);
     if (cells && cells.includes(cell)) {
       pl.placements.delete(shipId);
       pl.selectedShipId = shipId;
@@ -475,7 +550,7 @@ function placementPick(cell: number): void {
   }
   const def = st.fleet.find((f: Any) => f.id === pl.selectedShipId);
   const { x, y } = cellToXY(cell, st.gridSize);
-  const cells = shipCellsFor(x, y, pl.dir, def.size);
+  const cells = E.shipCells(def, x, y, pl.dir, st.gridSize);
   if (!placementCandidateValid(def.id, cells)) {
     play("invalid");
     toast(st.mechanics.noTouch ? T("Illegal position — ships must stay on the chart, clear of mines, other ships, and may not touch.") : T("Illegal position — ships must stay on the chart, clear of mines, other ships."), true);
@@ -496,7 +571,7 @@ function previewPlacement(cell: number | null): void {
   if (!shipId) { render.clearPreview(); return; }
   const def = st.fleet.find((f: Any) => f.id === shipId);
   const { x, y } = cellToXY(cell, st.gridSize);
-  const cells = shipCellsFor(x, y, pl.dir, def.size);
+  const cells = E.shipCells(def, x, y, pl.dir, st.gridSize);
   render.previewShip(cells || [cell], placementCandidateValid(shipId, cells));
 }
 export function selectShip(id: string): void {
@@ -610,6 +685,8 @@ function enterTurn(): void {
   app.phase = "battle";
   app.inputLocked = false;
   app.selectedCell = null;
+  app.volleyCount = 2;
+  app.volleyCells = [];
   app.cursorCell = null;
   app.annotateMode = false;
   render.syncFromState(st, v, "battle");
@@ -650,12 +727,15 @@ export function myTurn(): boolean {
 }
 export function fire(cell: number): void {
   const st = app.session?.state;
-  const v = viewer();
-  if (!st || app.inputLocked || st.phase !== "battle") return;
-  if (st.players[st.currentPlayerIndex].id !== v) return;
+  if (!st || !myTurn() || st.mechanics.volley) return;
+  if (app.strikeKind) { fireStrike(); return; }
   const { x, y } = cellToXY(cell, st.gridSize);
+  fireCommand({ type: "fire", playerId: viewer(), targetId: app.hotTarget, x, y });
+}
+function fireCommand(cmd: Any): void {
   try {
-    const { events } = app.session.command({ type: "fire", playerId: v, targetId: app.hotTarget, x, y });
+    const { events } = app.session.command(cmd);
+    app.volleyCells = [];
     saveResume();
     play("fire");
     app.inputLocked = true;
@@ -666,12 +746,71 @@ export function fire(cell: number): void {
     toast(explainInvalid(err), true);
   }
 }
+export const STRIKE_NAMES = { airstrike: N("Airstrike"), torpedo: N("Torpedo"), bombardment: N("Bombardment") } as const;
+export function strikeAvailable(): boolean {
+  const st = app.session?.state;
+  const me = st && E.getPlayer(st, viewer());
+  return !!(st?.mechanics.commander && me && !me.strikeUsed);
+}
+/** Cycle: off → airstrike → torpedo → bombardment → off. */
+export function cycleStrike(): void {
+  if (!strikeAvailable()) return;
+  const order = [null, "airstrike", "torpedo", "bombardment"] as const;
+  app.strikeKind = order[(order.indexOf(app.strikeKind) + 1) % order.length] as typeof app.strikeKind;
+  previewStrike();
+  play("select");
+}
+export function flipStrikeDir(): void { app.strikeDir = app.strikeDir === "h" ? "v" : "h"; previewStrike(); play("select"); }
+/** Number the cells the armed strike would cover from the selected cell. */
+export function previewStrike(): void {
+  const st = app.session?.state;
+  app.volleyCells = [];
+  if (!st || !app.strikeKind || app.selectedCell === null) return;
+  const { x, y } = cellToXY(app.selectedCell, st.gridSize);
+  const cells = E.strikeCells(st, app.strikeKind, x, y, app.strikeDir) as number[] | null;
+  const me = E.getPlayer(st, viewer());
+  const fired = me?.shotsFired[app.hotTarget!] || {};
+  app.volleyCells = (cells || []).filter((c) => !(c in fired));
+}
+export function fireStrike(): void {
+  const st = app.session?.state;
+  if (!st || !myTurn() || !app.strikeKind || app.selectedCell === null) return;
+  const { x, y } = cellToXY(app.selectedCell, st.gridSize);
+  const kind = app.strikeKind;
+  app.strikeKind = null;
+  fireCommand({ type: "strike", playerId: viewer(), targetId: app.hotTarget, kind, x, y, dir: app.strikeDir });
+}
+export function volleySize(): number {
+  const st = app.session?.state;
+  if (!st?.mechanics.volley || !app.hotTarget) return 0;
+  const me = E.getPlayer(st, viewer());
+  const target = E.getPlayer(st, app.hotTarget);
+  return me && target ? E.volleySize(st, me, target, app.volleyCount) : 0;
+}
+export function setVolleyCount(count: 2 | 3): void {
+  app.volleyCount = count;
+  app.volleyCells = app.volleyCells.slice(0, volleySize());
+}
+export function fireVolley(): void {
+  if (!myTurn() || !app.volleyCells.length || app.volleyCells.length !== volleySize()) return;
+  fireCommand({ type: "volley", playerId: viewer(), targetId: app.hotTarget, count: app.volleyCount, cells: [...app.volleyCells] });
+}
+function toggleVolleyCell(cell: number): void {
+  const index = app.volleyCells.indexOf(cell);
+  if (index >= 0) { app.volleyCells.splice(index, 1); play("select"); return; }
+  const st = app.session.state;
+  const me = E.getPlayer(st, viewer());
+  if (!me || cell in (me.shotsFired[app.hotTarget!] || {}) || app.volleyCells.length >= volleySize()) return;
+  app.volleyCells.push(cell);
+  play("select");
+}
 function explainInvalid(err: Any): string {
   const map: Record<string, string> = {
     "not-your-turn": N("Hold fire — it is not your turn."),
     "cell-already-targeted": N("Already fired there. Pick a fresh coordinate."),
     "cell-out-of-bounds": N("That coordinate is off the chart."),
     "target-not-alive": N("That fleet is already destroyed."),
+    "strike-used": N("Your commander strike is already spent."),
     phase: N("Not possible in the current phase."),
   };
   return map[err.code] ? T(map[err.code]!) : T("Illegal action: {reason}", { reason: err.message });
@@ -753,6 +892,7 @@ function finishIfNeeded(): boolean {
   render.setView("results");
   platform.clearResume();
   recordOutcome();
+  bracketRecord();
   after(render.isReduced() ? 150 : 900, () => showResults());
   return true;
 }
@@ -778,7 +918,8 @@ function recordOutcome(): void {
   if (stats.sessions >= 25) unlock("long-voyage");
   const par = app.content?.par;
   const stars = E.starRating({ won: res.won, shotsUsed: res.shotsUsed, accuracy: res.accuracy, par });
-  app.lastResult = { res, stars, viewer: v, post: ["daily", "journey", "challenge"].includes(app.mode!) && !app.hotseat };
+  const medals: string[] = app.hotseat ? [] : app.session.medals(v).map((m: Any) => m.key);
+  app.lastResult = { res, stars, medals, viewer: v, post: ["daily", "journey", "challenge"].includes(app.mode!) && !app.hotseat };
   if (app.mode === "journey" && app.content) {
     const prev = d.journey.completed[app.content.id];
     if (res.won && (!prev || stars > prev.stars || res.total > prev.score)) {
@@ -866,24 +1007,29 @@ function showResults(): void {
 export function resultsView(): Any {
   const st = app.session?.state;
   if (!st || !app.lastResult) return null;
-  const { res, stars } = app.lastResult;
+  const { res, stars, medals } = app.lastResult;
+  const medalNames: Record<string, string> = { "longest-first": N("Longest First"), "no-miss": N("Dead Eye"), unscathed: N("Unscathed") };
   const isHot = !!app.hotseat;
   const winnerName = st.winner ? st.players.find((p: Any) => p.id === st.winner)?.name : null;
-  const headline = st.winner === null ? T("Draw") : isHot ? T("{name} wins", { name: pname(winnerName) }) : res.won ? T("Victory") : T("Defeat");
+  const headline = st.winner === null ? T("Draw") : app.bracket?.champion ? T("{name} wins the knockout", { name: pname(app.bracket.champion.name) }) : isHot ? T("{name} wins", { name: pname(winnerName) }) : res.won ? T("Victory") : T("Defeat");
   const tone = st.winner === null ? "draw" : (isHot || res.won) ? "win" : "loss";
   const nextStage = app.mode === "journey" && app.content ? STAGES[STAGES.findIndex((s: Any) => s.id === app.content.id) + 1] : null;
   const challenge = app.mode === "challenge"
     ? (challengePassed(res) ? T("✓ Challenge goal met.") : T("✗ Challenge goal missed: {goal}", { goal: T(app.content.goalText) })) : null;
   return {
     headline, tone, stars: app.mode === "journey" ? stars : null, challenge, nextStage,
+    medals: ((medals || []) as string[]).map((k) => T(medalNames[k])),
     rows: res.components.map((c: Any) => ({ label: componentLabel(c), points: c.points })), total: res.total,
+    bracket: bracketInfo(),
     facts: `${T("Reason: {reason}", { reason: reasonText(st.terminalReason) })} · ${T("Seed:")} ${st.seed} · ${T("Rules v{v} · Time {s}s", { v: E.RULES_VERSION, s: Math.round(app.session.elapsedMs() / 1000) })}`,
   };
 }
-export function resultsAction(act: "retry" | "next" | "modes" | "title"): void {
+export function resultsAction(act: "retry" | "next" | "modes" | "title" | "duel"): void {
   play("ui-press");
+  if (act === "duel") { bracketAdvance(); return; }
   const view = resultsView();
   app.modals = [];
+  if (act === "title" || act === "modes") app.bracket = null;
   if (act === "retry") {
     // Learn mode has to restart the lesson runner, not just the match.
     const lesson = app.mode === "learn" ? lessonById(app.session.config.contentId) : null;
@@ -938,7 +1084,7 @@ export function handoverReady(): void {
 export function toggleNotes(): void { if (app.phase !== "battle") return; app.annotateMode = !app.annotateMode; play("ui-press"); }
 export function showHint(): void {
   if (!app.session || app.phase !== "battle" || !app.session.assists.hints || !myTurn()) return;
-  const hint = app.session.hint(viewer());
+  const hint = app.session.hint(viewer(), app.volleyCells);
   if (!hint) { toast(T("No hint available right now."), true); return; }
   app.selectedCell = hint.cell;
   app.cursorCell = hint.cell;
@@ -989,6 +1135,14 @@ export function cellPick(cell: number): void {
   const v = viewer();
   if (st.players[st.currentPlayerIndex].id !== v) return;
   if (app.annotateMode) { annotate(cell); return; }
+  if (st.mechanics.volley) { toggleVolleyCell(cell); return; }
+  if (app.strikeKind) {
+    if (app.selectedCell === cell) { fireStrike(); return; }
+    app.selectedCell = cell;
+    previewStrike();
+    play("select");
+    return;
+  }
   if (app.selectedCell === cell) { fire(cell); return; }
   app.selectedCell = cell;
   play("select");
@@ -1007,7 +1161,7 @@ const clampI = (v: number, g: number): number => Math.min(g - 1, Math.max(0, v))
 export function confirmCursor(): void {
   if (app.cursorCell !== null) cellPick(app.cursorCell);
 }
-export function clearSelection(): void { app.selectedCell = null; }
+export function clearSelection(): void { app.selectedCell = null; app.volleyCells = []; }
 
 // ------------------------------------------------------------------ resume
 export function saveResume(): void {

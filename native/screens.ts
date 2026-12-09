@@ -113,7 +113,7 @@ function badge(text: string, ranked = false): void {
 function factTable(id: string, rows: [string, string][], width: number, label = ""): void {
   const dt = Math.min(200, width * 0.38);
   ui.id(`${id}-facts`).grid(label || `${id}-facts`, () => {
-    for (const [k, v] of rows) { lbl(k, "dim"); para(v, width - dt - 24, "text"); }
+    for (const [k, v] of rows) { para(k, dt - 4, "dim"); para(v, width - dt - 24, "text"); }
   }, { columns: [{ width: dt }, { fr: 1 }], gap: { row: 0, column: 16 }, width, rowStyle: "score-row" });
 }
 
@@ -130,6 +130,7 @@ function titleScreen(): void {
       if (A.resumeAvailable()) { if (ui.id("resume").style(__l10nStyle("btn-primary"), __l10nStyle("btn-play")).button(T("Resume Match"))) { A.play("ui-press"); A.resumeMatch(); } }
       if (ui.id("play").style(__l10nStyle("btn-primary"), __l10nStyle("btn-play")).button(T("Play"))) { A.play("ui-press"); A.showSetup("practice"); }
       const daily = A.dailyDone() ? `${T("Daily Signal")} ✓` : T("Daily Signal");
+      buttonRows("menu-quick", [{ id: "quick", label: T("Quick match"), cue: null, run: () => A.quickMatch() }], w, { grow: true });
       buttonRows("menu-1", [
         { id: "daily", label: daily, run: () => A.showSetup("daily") },
         { id: "journey", label: `${T("Journey")}  ${A.journeyDone()}/40`, run: () => A.showJourney() },
@@ -157,20 +158,23 @@ function titleScreen(): void {
 function setupScreen(): void {
   const { mode, content: c } = app.screenData || {};
   if (!mode) { A.showTitle(); return; }
-  const s = A.formState("setup", () => ({ difficulty: 1, hints: true, undo: true }));
+  const s = A.formState("setup", () => ({ difficulty: 1, hints: true, undo: true, shotRule: 0, fleet: 0 }));
   const gridSize = c?.gridSize || 8;
-  const fleet = (E.FLEETS as Record<string, Any[]>)[c?.fleetId || "standard"]!;
+  const fleetId = mode === "practice" ? (A.PRACTICE_FLEETS[s.fleet] || A.PRACTICE_FLEETS[0]).id : c?.fleetId || "standard";
+  const fleet = (E.FLEETS as Record<string, Any[]>)[fleetId]!;
   const mech = { ...E.DEFAULT_MECHANICS, ...(c?.mechanics || {}) };
   const fleetCells = fleet.reduce((a: number, sh: Any) => a + sh.size, 0);
   const duration = gridSize <= 6 ? T("Short (about 4 min)") : gridSize <= 8 ? T("Medium (about 8 min)") : T("Long (about 12 min)");
   const ranked = mode === "daily" || mode === "journey" || mode === "challenge";
+  const practiceRule = A.SHOT_RULES[s.shotRule] || A.SHOT_RULES[0];
   const mechList: string[] = [];
   if (mech.salvo) mechList.push(T("Salvo — one shot per surviving ship each turn"));
   if (mech.moveLimit) mechList.push(T("Shot limit — {n} shots for the whole match", { n: mech.moveLimit }));
   if (mech.mineCount) mechList.push(T("Mines — {n} hidden hazards per chart (striking one costs an extra shot)", { n: mech.mineCount }));
   if (mech.noTouch) mechList.push(T("Discipline — ships may not touch when placed"));
   if (mech.fog) mechList.push(T("Fog — sunken ships are not identified"));
-  if (!mechList.length) mechList.push(T("Classic duel — alternate single shots"));
+  if (mode === "practice") mechList.push(T(practiceRule.description));
+  if (!mechList.length) mechList.push(T(A.SHOT_RULES[0].description));
   const diffs = ["easy", "medium", "hard"];
   screen("setup", 640, (w) => {
     ui.row("setup-head", () => {
@@ -178,6 +182,12 @@ function setupScreen(): void {
       badge(ranked ? T("Ranked") : T("Unranked"), ranked);
     }, { spacing: 8, align: "center" });
     para(c?.briefing ? T(c.briefing) : T("A straight duel against the practice intelligence. Undo and hints are available; nothing here affects ratings."), w);
+    if (mode === "practice") {
+      lbl(T("Shot rule"), "field-label");
+      s.shotRule = ui.id("shot-rule").select(T("Shot rule"), s.shotRule, A.SHOT_RULES.map((rule) => T(rule.name)));
+      lbl(T("Fleet"), "field-label");
+      s.fleet = ui.id("practice-fleet").select(T("Fleet"), s.fleet, A.PRACTICE_FLEETS.map((option) => T(option.label)));
+    }
     const rows: [string, string][] = [
       [T("Chart"), `${gridSize}×${gridSize}`],
       [T("Fleet"), T("{n} ships, {cells} cells", { n: fleet.length, cells: fleetCells })],
@@ -200,7 +210,7 @@ function setupScreen(): void {
     buttonRows("setup-actions", [
       { id: "launch", label: T("Launch"), cls: "btn-primary", run: () => {
         const opts = mode === "practice"
-          ? { difficulty: diffs[s.difficulty], assists: { hints: s.hints, undo: s.undo } }
+          ? { difficulty: diffs[s.difficulty], assists: { hints: s.hints, undo: s.undo }, fleetId, mechanics: practiceRule.mechanics, rulesetId: practiceRule.id }
           : { difficulty: c?.aiDifficulty || "medium", assists: { hints: true, undo: false } };
         A.startMatch(mode, c, opts);
       } },
@@ -278,11 +288,13 @@ function lobbyScreen(): void {
   screen("lobby", 640, (w) => {
     ui.row("lobby-head", () => { heading(T("Hosted Table")); badge(T("Local pass-and-play")); }, { spacing: 8, align: "center" });
     para(T("hostedTableIntro"), w);
+    if (app.lobbyKnockout) para(T("Knockout: captains meet in pairs, winners advance, and the last captain standing wins. Use four or eight captains."), w, "dim");
     ui.column(T("Roster"), () => {
       seats.forEach((s, i) => {
         const readyLabel = s.ready ? T("Ready") : T("Not ready");
         const rw = textWidth(readyLabel, ["btn"]) + 4;
-        const dw = seats.length > 2 ? 48 : 0;
+        const minSeats = app.lobbyKnockout ? 4 : 2;
+        const dw = seats.length > minSeats ? 48 : 0;
         ui.row(`seat-${s.id}`, () => {
           ui.widget(`dot-${s.id}`, { role: "none", size: { width: 12, height: 12 }, draw: (r) => draw.circle(r.x + r.width / 2, r.y + r.height / 2, r.width / 2, s.ready ? "#6ff2c8" : "#ff5468") });
           ui.id(`seat-field-${s.id}`).column(T("Player {n} name", { n: i + 1 }), () => {
@@ -290,12 +302,13 @@ function lobbyScreen(): void {
             if (name !== s.name) s.name = name.slice(0, 18);
           });
           if (ui.id(`seat-ready-${s.id}`).style(__l10nStyle("btn"), __l10nStyle(s.ready && "btn-primary")).button(readyLabel, { selected: s.ready })) { s.ready = !s.ready; A.play("ui-press"); }
-          if (seats.length > 2 && ui.id(`seat-drop-${s.id}`).style(__l10nStyle("btn-ghost")).button(T("Remove player {n}", { n: i + 1 }), { content: () => ui.label("✕") })) { seats.splice(i, 1); A.play("ui-back"); }
+          if (seats.length > minSeats && ui.id(`seat-drop-${s.id}`).style(__l10nStyle("btn-ghost")).button(T("Remove player {n}", { n: i + 1 }), { content: () => ui.label("✕") })) { seats.splice(i, 1); A.play("ui-back"); }
         }, { width: w, spacing: 12, align: "center", style: s.ready ? "list-row" : "list-row" });
       });
     }, { width: w, spacing: 0 });
     const items: Item[] = [];
-    if (seats.length < 4) items.push({ id: "add", label: T("Add player"), run: () => A.lobbyAdd() });
+    items.push({ id: "knockout", label: T("Knockout of four or eight"), opts: { selected: app.lobbyKnockout }, run: () => A.toggleKnockout() });
+    if (seats.length < A.lobbyMax()) items.push({ id: "add", label: T("Add player"), run: () => A.lobbyAdd() });
     items.push({ id: "start", label: T("Start match"), cls: "btn-primary", cue: null, run: () => A.lobbyStart() });
     items.push({ id: "back", label: T("Back"), cue: "ui-back", run: () => A.showTitle() });
     buttonRows("lobby-actions", items, w, { grow: true });
@@ -480,6 +493,7 @@ function trayItems(): Item[] {
   if (st.phase === "battle" && app.phase !== "countdown") {
     const v = A.viewer();
     const mine = A.myTurn();
+    const volley = st.mechanics.volley;
     const sel = app.selectedCell !== null ? E.cellName(app.selectedCell, st.gridSize) : null;
     if (st.players.length > 2 && mine) {
       for (const f of E.listLegalActions(st, v).filter((a: Any) => a.type === "fire")) {
@@ -487,15 +501,31 @@ function trayItems(): Item[] {
         items.push({ id: `target-${f.targetId}`, label: pname(p.name), opts: { selected: app.hotTarget === f.targetId }, cue: null, run: () => A.chooseTarget(f.targetId) });
       }
     }
-    const fireItem: Item = { id: "fire", label: sel ? `${T("Fire")} ${sel}` : T("Fire"), cls: "btn-primary", cue: null, full: isPhone, opts: { disabled: !mine || !sel }, run: () => { if (app.selectedCell !== null) A.fire(app.selectedCell); } };
-    if (!isPhone) items.push(fireItem);
+    const fireItem: Item = { id: "fire", label: sel ? `${app.strikeKind ? T("Strike") : T("Fire")} ${sel}` : app.strikeKind ? T("Strike") : T("Fire"), cls: "btn-primary", cue: null, full: isPhone, opts: { disabled: !mine || !sel }, run: () => { if (app.selectedCell !== null) A.fire(app.selectedCell); } };
+    if (mine && A.strikeAvailable()) {
+      items.push({
+        id: "strike", label: app.strikeKind ? T(A.STRIKE_NAMES[app.strikeKind]) : T("Commander strike"),
+        cue: null, opts: { selected: !!app.strikeKind, tooltip: T("Commander strike: one per match") }, run: () => A.cycleStrike(),
+      });
+      if (app.strikeKind && app.strikeKind !== "bombardment") items.push({ id: "strike-dir", label: app.strikeDir === "h" ? T("Direction: across") : T("Direction: down"), cue: null, run: () => A.flipStrikeDir() });
+    }
+    if (volley && mine) {
+      for (const count of [2, 3] as const) {
+        items.push({ id: `volley-${count}`, label: T("{n} shots", { n: count }), opts: { selected: app.volleyCount === count }, run: () => A.setVolleyCount(count) });
+      }
+    } else if (!volley && !isPhone) items.push(fireItem);
     items.push({ id: "note", label: T("✎ Note (N)"), cue: null, opts: { selected: app.annotateMode, disabled: !mine }, run: () => A.toggleNotes() });
     if (app.session.assists.hints) items.push({ id: "hint", label: T("Hint (H)"), cue: null, opts: { disabled: !mine }, run: () => A.showHint() });
     if (app.session.canUndo()) items.push({ id: "undo", label: T("Undo (U)"), cue: null, run: () => A.undo() });
     if (render.jobsPending()) items.push({ id: "skip", label: T("Skip ▸▸"), run: () => A.skipAnimation() });
     items.push({ id: "view", label: T("⌖ View").replace("⌖", "🎯") /* ⌖ is tofu on the web runtime: the target emoji instead */, cue: null, opts: { tooltip: T("Reset view (C)") }, run: () => A.resetView() });
     items.push({ id: "topdown", label: T("▦ Top"), cue: null, opts: { selected: render.isTopDown(), tooltip: T("Top-down chart") }, run: () => A.toggleTopDown() });
-    if (isPhone) items.push(fireItem);
+    if (volley && mine) {
+      items.push({
+        id: "fire-volley", label: T("Fire volley ({n}/{total})", { n: app.volleyCells.length, total: A.volleySize() }),
+        cls: "btn-primary", cue: null, full: true, opts: { disabled: app.volleyCells.length !== A.volleySize() }, run: () => A.fireVolley(),
+      });
+    } else if (!volley && isPhone) items.push(fireItem);
     return items;
   }
   return [];
@@ -536,6 +566,10 @@ function chartOverlay(): void {
           if (!p.visible) continue;
           draw.text(mark === "flag" ? "⚑" : "?", p.x, p.y - 22 * s, __l10nDrawOptions({ size: 18 * s, color: mark === "flag" ? "#ffc857" : "#cfe8ff", align: "center", weight: "bold", shadow: { color: "#000000", x: 0, y: 1 * s } }));
         }
+        app.volleyCells.forEach((cell, index) => {
+          const p = render.projectCell("main", cell, f.width, f.height);
+          if (p.visible) draw.text(String(index + 1), p.x, p.y - 8 * s, __l10nDrawOptions({ size: 18 * s, color: "#ffc857", align: "center", weight: "bold", shadow: { color: "#000000", x: 0, y: 1 * s } }));
+        });
       },
     });
   });
@@ -686,15 +720,19 @@ function resultsDialog(): void {
     ui.style(__l10nStyle(v.tone === "win" ? "result-win" : v.tone === "loss" ? "result-loss" : "result-draw")).heading(v.headline);
     if (v.stars !== null) ui.id("stars").row(T("{n} of 3 stars", { n: v.stars }), () => ui.style(__l10nStyle("stars")).label("★".repeat(v.stars) + "☆".repeat(3 - v.stars)));
     if (v.challenge) para(v.challenge, w);
+    if (v.medals.length) ui.id("medals").row(T("Medals"), () => ui.style(__l10nStyle("text")).label(v.medals.map((m: string) => "🎖 " + m).join("   ")));
     ui.grid(T("Score breakdown"), () => {
       for (const r of v.rows) { lbl(r.label, "text"); ui.style(__l10nStyle("text"), __l10nStyle({ text: { align: "end" } })).label(`${r.points > 0 ? "+" : ""}${r.points}`); }
       ui.gridRow("score-total").style(__l10nStyle("score-total-text")).label(T("Total"));
       ui.style(__l10nStyle("score-total-text"), __l10nStyle({ text: { align: "end" } })).label(String(v.total));
     }, { columns: [{ fr: 1 }, { width: "auto", align: "end" }], gap: { row: 0, column: 12 }, width: w, rowStyle: "score-row" });
     if (app.lbLine) para(app.lbLine, w, "dim");
+    if (v.bracket) para(v.bracket.label, w, "dim");
     para(v.facts, w, "small");
   }, (w) => {
-    const items: Item[] = [{ id: "retry", label: T("Retry"), cls: "btn-primary", cue: null, run: () => A.resultsAction("retry") }];
+    const items: Item[] = [];
+    if (v.bracket?.next) items.push({ id: "duel", label: T("Next duel"), cls: "btn-primary", cue: null, run: () => A.resultsAction("duel") });
+    if (!v.bracket) items.push({ id: "retry", label: T("Retry"), cls: "btn-primary", cue: null, run: () => A.resultsAction("retry") });
     if (v.nextStage) items.push({ id: "next", label: T("Next stage"), cue: null, run: () => A.resultsAction("next") });
     items.push({ id: "modes", label: T("Change mode"), cue: null, run: () => A.resultsAction("modes") });
     items.push({ id: "to-title", label: T("Title"), cls: "btn-ghost", cue: null, run: () => A.resultsAction("title") });

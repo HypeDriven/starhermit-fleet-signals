@@ -1,0 +1,26 @@
+# viewport 390x844@3
+until 600 FLEET SIGNALS
+frames 30
+touch =Play
+until 120 Practice Skirmish
+frames 25
+touch =Fleet
+until 90 =Breakwater fleet
+touch =Breakwater fleet
+until 60 5 ships, 16 cells
+save breakwater-setup
+touch =Launch
+until 300 Deploy your fleet
+frames 35
+touch =Auto-deploy
+frames 25
+expect Prow Tender
+expect Broadbeam Monitor
+save breakwater-draft
+touch =Confirm deployment
+until 600 Your turn
+frames 90
+touch =Toggle fleet panel
+until 75 Prow Tender
+expect Broadbeam Monitor
+save breakwater-fleet

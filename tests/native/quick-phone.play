@@ -1,0 +1,8 @@
+# viewport 390x844@3
+# Title → Quick match: straight into a 6×6 battle with the fleet already deployed.
+until 600 FLEET SIGNALS
+frames 30
+touch =Quick match
+until 600 Your turn
+frames 70
+save quick-battle

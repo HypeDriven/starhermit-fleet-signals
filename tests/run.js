@@ -8,7 +8,7 @@
  */
 import * as E from '../src/rules/engine.js';
 import { makeRng, hashString } from '../src/rules/rng.js';
-import { chooseCommand } from '../src/rules/ai.js';
+import { chooseCommand, suggestTarget } from '../src/rules/ai.js';
 import { GameSession, setSessionClock } from '../src/session/session.js';
 import {
   STAGES, CHALLENGES, THEMES, dailyStage, validateStage, stageById, challengeById,
@@ -62,6 +62,118 @@ function mkDuel(seed = 'test', mechanics = {}, gridSize = 8, fleetId = 'standard
   E.applyCommand(state, { type: 'place', playerId: 'p2', placements: fleet.map((s) => rows[s.id]) });
   return state;
 }
+
+test('chainfire keeps the turn on a hit and a sinking hit, then passes on a miss', () => {
+  const state = mkDuel('chainfire', { chainfire: true });
+  const fire = (x, y) => E.applyCommand(state, { type: 'fire', playerId: 'p1', targetId: 'p2', x, y }).events;
+  eq(fire(0, 4)[0].result, 'hit');
+  eq(E.currentPlayer(state).id, 'p1');
+  eq(fire(1, 4)[0].result, 'sunk');
+  eq(E.currentPlayer(state).id, 'p1');
+  eq(fire(7, 7)[0].result, 'miss');
+  eq(E.currentPlayer(state).id, 'p2');
+  eq(state.players[0].shotsUsed, 3);
+});
+
+test('a chosen volley commits two or three fresh coordinates together and then passes', () => {
+  const state = mkDuel('volley', { volley: true });
+  const send = (playerId, targetId, count, cells) =>
+    E.applyCommand(state, { type: 'volley', playerId, targetId, count, cells }).events;
+  throwsCode(() => send('p1', 'p2', 2, [0, 0]), 'cell-already-targeted');
+  throwsCode(() => send('p1', 'p2', 3, [0, 1]), 'volley-size');
+  throwsCode(() => E.applyCommand(state, { type: 'fire', playerId: 'p1', targetId: 'p2', x: 0, y: 0 }), 'volley-required');
+  eq(state.players[0].shotsUsed, 0);
+  eq(E.currentPlayer(state).id, 'p1');
+  eq(send('p1', 'p2', 2, [0, 63]).map((event) => event.result || event.type).join(','), 'hit,miss,turn');
+  eq(E.currentPlayer(state).id, 'p2');
+  eq(send('p2', 'p1', 3, [32, 33, 63]).map((event) => event.result || event.type).join(','), 'hit,sunk,miss,turn');
+  eq(E.currentPlayer(state).id, 'p1');
+});
+
+test('chosen volley stays deterministic across replay, a resumed battle and undo', () => {
+  const config = { seed: 'volley-ai', mechanics: { volley: true }, players: [{ id: 'p1' }, { id: 'p2', isAI: true, difficulty: 'hard' }] };
+  const session = new GameSession({ config, assists: { undo: true } });
+  session.command({ type: 'auto-place', playerId: 'p1' });
+  session.stepAI();
+  eq(session.canUndo(), false);
+  session.command({ type: 'volley', playerId: 'p1', targetId: 'p2', count: 2, cells: [0, 1] });
+  const restored = GameSession.restore(session.serialize());
+  const events = restored.stepAI().events;
+  const cells = events.filter((event) => event.type === 'shot').map((event) => event.cell);
+  eq(cells.length, 3);
+  eq(new Set(cells).size, 3);
+  eq(E.verifyReplay(config, restored.replay).ok, true);
+  eq(restored.undo(), true);
+  eq(restored.state.players[0].shotsUsed, 0);
+  eq(restored.state.players[1].shotsUsed, 0);
+  eq(E.verifyReplay(config, restored.replay).finalHash, E.hashState(restored.state));
+});
+
+test('a commander strike spends one turn on a line, a run or a cluster, once per player', () => {
+  const state = mkDuel('commander', { commander: true });
+  const strike = (playerId, targetId, kind, x, y, dir) =>
+    E.applyCommand(state, { type: 'strike', playerId, targetId, kind, x, y, dir }).events;
+  throwsCode(() => strike('p1', 'p2', 'airstrike', 6, 0, 'h'), 'cell-out-of-bounds');
+  eq(E.listLegalActions(state, 'p1').some((a) => a.type === 'strike'), true);
+  eq(strike('p1', 'p2', 'airstrike', 0, 0, 'h').map((e) => e.result || e.type).join(','), 'strike,hit,hit,hit,turn');
+  eq(state.players[0].shotsUsed, 3);
+  eq(E.currentPlayer(state).id, 'p2');
+  throwsCode(() => strike('p1', 'p2', 'airstrike', 3, 0, 'h'), 'not-your-turn');
+  strike('p2', 'p1', 'bombardment', 0, 0, 'h');
+  eq(E.currentPlayer(state).id, 'p1');
+  throwsCode(() => strike('p1', 'p2', 'torpedo', 0, 5, 'h'), 'strike-used');
+  eq(E.listLegalActions(state, 'p1').some((a) => a.type === 'strike'), false);
+});
+
+test('a torpedo run stops at its first contact and a bombardment covers a 2x2 cluster', () => {
+  const state = mkDuel('commander-run', { commander: true });
+  const events = E.applyCommand(state, { type: 'strike', playerId: 'p1', targetId: 'p2', kind: 'torpedo', x: 3, y: 1, dir: 'h' }).events;
+  eq(events.filter((e) => e.type === 'shot').map((e) => e.result).join(','), 'hit');
+  const cluster = E.applyCommand(state, { type: 'strike', playerId: 'p2', targetId: 'p1', kind: 'bombardment', x: 6, y: 6, dir: 'h' }).events;
+  eq(cluster.filter((e) => e.type === 'shot').length, 4);
+  throwsCode(() => E.createMatch({ seed: 'x', mechanics: { commander: true, salvo: true }, players: [{ id: 'a' }, { id: 'b' }] }), 'malformed');
+});
+
+test('commander strikes stay deterministic across replay and a resumed battle', () => {
+  const config = { seed: 'commander-ai', mechanics: { commander: true }, players: [{ id: 'p1' }, { id: 'p2', isAI: true, difficulty: 'hard' }] };
+  const session = new GameSession({ config });
+  session.command({ type: 'auto-place', playerId: 'p1' });
+  session.stepAI();
+  session.command({ type: 'strike', playerId: 'p1', targetId: 'p2', kind: 'bombardment', x: 2, y: 2, dir: 'h' });
+  const restored = GameSession.restore(session.serialize());
+  for (let i = 0; i < 12 && restored.state.phase === 'battle'; i++) {
+    if (restored.needsAI()) restored.stepAI();
+    else if (E.currentPlayer(restored.state).id === 'p1') {
+      const cells = E.listLegalActions(restored.state, 'p1').find((a) => a.type === 'fire').cells;
+      const { x, y } = E.cellToXY(cells[0], restored.state.gridSize);
+      restored.command({ type: 'fire', playerId: 'p1', targetId: 'p2', x, y });
+    }
+  }
+  eq(E.verifyReplay(config, restored.replay).ok, true);
+});
+
+test('Breakwater hulls rotate, auto-deploy around hazards, and sink only on their fourth hit', () => {
+  const [prow, monitor] = E.FLEETS.breakwater;
+  eq(E.shipCells(prow, 0, 0, 'h', 8).join(','), '0,1,2,8');
+  eq(E.shipCells(prow, 0, 0, 'v', 8).join(','), '1,9,17,0');
+  eq(E.shipCells(prow, 7, 5, 'v', 8), null);
+  eq(E.shipCells(monitor, 4, 0, 'h', 8).join(','), '4,5,12,13');
+  const state = E.createMatch({ seed: 'breakwater', fleetId: 'breakwater', mechanics: { chainfire: true }, players: [{ id: 'p1' }, { id: 'p2' }] });
+  const origins = [[0, 0], [4, 0], [0, 3], [0, 4], [6, 6]];
+  const placements = state.fleet.map(({ id }, i) => ({ shipId: id, x: origins[i][0], y: origins[i][1], dir: 'h' }));
+  for (const player of state.players) E.applyCommand(state, { type: 'place', playerId: player.id, placements });
+  for (const [i, cell] of [0, 1, 2, 8, 9].entries()) {
+    const { events } = E.applyCommand(state, { type: 'fire', playerId: 'p1', targetId: 'p2', ...E.cellToXY(cell, 8) });
+    eq(events[0].result, i < 3 ? 'hit' : i === 3 ? 'sunk' : 'miss');
+  }
+  eq(E.currentPlayer(state).id, 'p2');
+  const mechanics = { noTouch: true, mineCount: 3 };
+  for (let i = 0; i < 12; i++) {
+    const mines = [i, i + 16, i + 40];
+    const draft = E.autoPlaceFleet(8, E.FLEETS.breakwater, mechanics, mines, makeRng('breakwater-' + i));
+    assert(E.validatePlacement(E.FLEETS.breakwater, draft, 8, mechanics, mines).ok);
+  }
+});
 
 /* ==================== rng ==================== */
 
@@ -509,6 +621,17 @@ test('ai: full games terminate at all difficulties, no loops', () => {
     assert(state.winner === 'p1' || state.winner === 'p2');
   }
 });
+test('ai: the hard search never counts a wreck as a live hull', () => {
+  const state = mkDuel('wreck', {});
+  // Sink p2's two-cell ship (row 4); the next hard pick must not be steered by it.
+  const fire = (playerId, targetId, x, y) => E.applyCommand(state, { type: 'fire', playerId, targetId, x, y });
+  fire('p1', 'p2', 0, 4); fire('p2', 'p1', 7, 7); fire('p1', 'p2', 1, 4); fire('p2', 'p1', 6, 7);
+  eq(state.players[1].ships.filter((s) => s.sunk).length, 1);
+  const cell = suggestTarget(state, 'p1').cell;
+  const besideWreck = [24, 25, 34, 40, 41];
+  eq(besideWreck.includes(cell), false, 'pick ' + cell);
+});
+
 test('ai: hard beats easy across 6 seeded games', () => {
   let hardWins = 0;
   for (let i = 0; i < 6; i++) {
@@ -641,9 +764,9 @@ test('server: hosted session lifecycle, redaction, duplicates, deadline', () => 
 
 test('golden: scripted easy/medium/hard sessions match pinned hashes', () => {
   const GOLDENS = {
-    'gold-easy': 'cfd56fa4',
-    'gold-medium': '15a8ec8f',
-    'gold-hard': 'c4c2affa',
+    'gold-easy': '12893038',
+    'gold-medium': 'a39c0e79',
+    'gold-hard': '6e6d514b',
   };
   const configs = {
     'gold-easy': [{}, 6, 'patrol'],
@@ -680,6 +803,52 @@ test('session: elapsed time runs on the injected clock (the engine game clock)',
     now += 1000;
     eq(r.elapsedMs(), 3500, 'a restored match carries its time and keeps counting');
   } finally { setSessionClock(null); }
+});
+
+test('match medals: longest first, no missed shot and unscathed are earned from the replay', () => {
+  const config = { seed: 'medals', gridSize: 8, fleetId: 'patrol', players: [{ id: 'p1' }, { id: 'p2' }] };
+  const session = new GameSession({ config });
+  const fleet = session.state.fleet;
+  const placements = fleet.map((s, i) => ({ shipId: s.id, x: 0, y: i, dir: 'h' }));
+  for (const id of ['p1', 'p2']) session.command({ type: 'place', playerId: id, placements });
+  // The enemy fleet fills rows 0..2 from x=0; sink the longest ship first (the lancer, row 0), never missing.
+  const sizes = fleet.map((s) => s.size);
+  const order = fleet.map((s, i) => ({ s, i })).sort((a, b) => b.s.size - a.s.size);
+  const shots = order.flatMap(({ s, i }) => Array.from({ length: s.size }, (_, x) => [x, i]));
+  const waste = [[7, 7], [7, 6], [7, 5], [7, 4], [6, 7], [6, 6], [6, 5], [6, 4], [5, 7], [5, 6], [5, 5], [5, 4], [4, 7]];
+  let w = 0;
+  for (const [x, y] of shots) {
+    if (session.state.phase === 'finished') break;
+    session.command({ type: 'fire', playerId: 'p1', targetId: 'p2', x, y });
+    if (session.state.phase === 'finished') break;
+    session.command({ type: 'fire', playerId: 'p2', targetId: 'p1', x: waste[w][0], y: waste[w][1] }); w++;
+  }
+  eq(session.state.winner, 'p1');
+  assert(Math.max(...sizes) === order[0].s.size);
+  eq(session.medals('p1').map((m) => m.key).join(','), 'longest-first,no-miss,unscathed');
+  eq(session.medals('p2').length, 0, 'the loser earns no medals');
+  // Same match restored from a save still awards them (derived, nothing new is stored).
+  eq(GameSession.restore(session.serialize()).medals('p1').length, 3);
+});
+
+test('match medals: a miss and a shortest-first sinking withhold Dead Eye and Longest First', () => {
+  const config = { seed: 'medals2', gridSize: 8, fleetId: 'patrol', players: [{ id: 'p1' }, { id: 'p2' }] };
+  const session = new GameSession({ config });
+  const fleet = session.state.fleet;
+  const placements = fleet.map((s, i) => ({ shipId: s.id, x: 0, y: i, dir: 'h' }));
+  for (const id of ['p1', 'p2']) session.command({ type: 'place', playerId: id, placements });
+  const order = fleet.map((s, i) => ({ s, i })).sort((a, b) => a.s.size - b.s.size);
+  const shots = [[7, 7], ...order.flatMap(({ s, i }) => Array.from({ length: s.size }, (_, x) => [x, i]))];
+  const reply = [[7, 0], [7, 1], [7, 2], [7, 3], [7, 4], [7, 5], [7, 6], [6, 7], [6, 6], [6, 5], [6, 4], [6, 3], [6, 2], [6, 1], [6, 0]];
+  let r = 0;
+  for (const [x, y] of shots) {
+    if (session.state.phase === 'finished') break;
+    session.command({ type: 'fire', playerId: 'p1', targetId: 'p2', x, y });
+    if (session.state.phase === 'finished') break;
+    session.command({ type: 'fire', playerId: 'p2', targetId: 'p1', x: reply[r][0], y: reply[r][1] }); r++;
+  }
+  eq(session.state.winner, 'p1');
+  eq(session.medals('p1').map((m) => m.key).join(','), 'unscathed');
 });
 
 /* ==================== summary ==================== */

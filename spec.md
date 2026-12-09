@@ -1,6 +1,6 @@
 # Fleet Signals — Game Design Document (running spec)
 
-**Status:** shipped; this document describes the game as it runs today (present tense), a StarHermit engine script game pinned to engine 1.55.0 (host API 1.55, `engine.minor=55`).
+**Status:** shipped; this document describes the game as it runs today (present tense), a StarHermit engine script game pinned to engine 1.59.0 (host API 1.59, `engine.minor=59`).
 **Version markers:** rules v3 (`RULES_VERSION`), content v1 (`CONTENT_VERSION`), save v2 (`SAVE_VERSION`), replay schema 1.
 
 ## 1. Overview
@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | Genre | Hidden-information turn-based naval strategy (secret placement + coordinate fire + deduction) |
-| Players | 1 vs deterministic AI (Learn, Journey, Daily, Practice, Challenge); 2–4 humans pass-and-play at one device (Hosted Table) |
+| Players | 1 vs deterministic AI (Learn, Journey, Daily, Practice, Challenge); 2–4 humans pass-and-play at one device (Hosted Table; a knockout bracket of 4 or 8) |
 | Session | 4 min (6×6 patrol fleet) · 8 min (8×8 standard) · 12 min (10×10 vanguard); Journey stages 1–5 are the short tier |
 | Platforms | The StarHermit client (native) and browsers through the engine's web runtime (`index.html` loader); keyboard, mouse, touch and gamepad |
 | Rendering | `starhermit:scene` (three.js-like) draws the chart table, sea and pieces; every menu, HUD, form and overlay is `starhermit:ui` (immediate mode) over the scene, styled from `assets/ui-style.json` |
@@ -19,8 +19,8 @@
 
 | Path | Responsibility |
 |---|---|
-| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.55.0`, `engine.minor=55`, `engine.capabilities=platform,storage,clipboard`, `control.*` + `engine.gamepad.*` for every action, `engine.group.*` headings |
-| `index.html`, `starhermit-files.json` | The engine's web loader (pins engine 1.55.0 on wiki.starhermit.com by hash) and the package file index, both written by `npm run package` (`starhermit package --web .`); never edited by hand |
+| `starhermit.txt` | Manifest: name, description, owner, `server=score-script.js`, `cover=cover.jpg`, `launch=index.html`, `engine.api=1`, `engine.entry=native/main.ts`, `engine.version=1.59.0`, `engine.minor=59`, `engine.capabilities=platform,storage,clipboard`, `control.*` + `engine.gamepad.*` for every action, `engine.group.*` headings |
+| `index.html`, `starhermit-files.json` | The engine's web loader (pins engine 1.59.0 on wiki.starhermit.com by hash) and the package file index, both written by `npm run package` (`starhermit package --web .`); never edited by hand |
 | `native/main.ts` | Entry: start-up (language, styles, platform, look, sounds), the fixed 60 Hz game clock, key/pad actions, pointer and touch on the chart (tap = pick, drag = orbit), the frame loop |
 | `native/app.ts` | Controller (the browser build's `App` without its DOM): screens, match lifecycle (placement editor, countdown, battle, AI pump, hot-seat handover, lessons, results, progression, achievements, local board, leaderboard post, resume), toasts/captions/announcements; timers on the game clock |
 | `native/screens.ts` | Every screen, dialog and the match HUD on `starhermit:ui` (title, setup, Journey, Challenges, Learn, Hosted Table lobby, profile, pause, settings, help, reset, handover, results; top bar, rails/drawers, tray, countdown, toasts, captions, the chart's A–J / 1–10 labels and note marks) |
@@ -93,9 +93,15 @@
 | Journey | 40-stage grid; stage N+1 unlocks when N is won | per stage `aiDifficulty`, grid, fleet, mechanics, theme, par | none | yes | stars/score/bestShots per stage; `journey-mastery` achievement at 8 three-star mastery stages |
 | Daily Signal | one board per UTC day (`dailyStage`) | difficulty from weekday + seed; 8×8 compact/standard or 10×10 standard/vanguard; 0–2 mechanics from salvo/moveLimit/mineCount/fog (never noTouch) | none | yes | `dailies[date]`, streak, `daily-streak-3` |
 | Challenge | 8 authored constraints | as authored | none | yes | `challenges.completed[id].score` when the constraint passes (shot cap, accuracy ≥ 55 %, or ≤ 240 s) |
-| Hosted Table | lobby: 2–4 named seats, ready toggles | humans only, pass-and-play with privacy handover | none | no | none |
+| Hosted Table | lobby: 2–4 named seats, ready toggles; the Knockout toggle makes it a bracket of 4 or 8 | humans only, pass-and-play with privacy handover | none | no | none |
 
-**Difficulty curve.** AI easy = uniform random; medium = orthogonal hunt around unsunk hits, otherwise checkerboard parity; hard = line extension along ≥2 collinear hits, then a placement-density map weighted ×10 through known hits. Journey moves 6×6 patrol (easy) → 8×8 standard with shot limits (55→42) → mines (1–3) → salvo → spacing and fog → 10×10 vanguard, ending with hard AI and three or four stacked mechanics (j36–j40 are all mastery). Par values sit between fleet cells + 8 and 65 % of the grid (`validateStage` warns otherwise).
+**Commander strike (Practice shot rule "Commander strike", `mechanics.commander`).** Single shots, plus one strike per side per match. The `strike` command `{targetId, kind, x, y, dir}` spends the whole turn on a pattern from (x, y), `dir` `h` (across) or `v` (down): *airstrike* = a line of three, *torpedo* = a run to the chart edge that stops at its first hit, sinking or mine, *bombardment* = a 2×2 cluster with (x, y) top-left. Cells already fired on are skipped, a pattern that leaves the chart is rejected (`cell-out-of-bounds`), a second strike is `strike-used`, and the `moveLimit` cap is honoured. The mechanic is incompatible with salvo, Chainfire, volley and hosted skirmishes (`createMatch` rejects it); `player.strikeUsed` appears only after a strike, so matches without the rule hash as before. The tray's Commander strike button cycles off → Airstrike → Torpedo → Bombardment, a direction button flips across/down, tapping a cell previews the numbered cells and tapping it again (or Strike) fires. The AI spends its strike as an airstrike once it has fired six shots. The shot log reads "{name} calls the {kind}."
+
+**Knockout (Hosted Table lobby toggle).** With four or eight captains (the toggle fills the roster to four and allows up to eight) the table runs a single-elimination bracket: each duel is an ordinary two-captain hosted match with the privacy handover; the results card names the round and duel and offers Next duel instead of Retry; the last winner is crowned on the final results card ("{name} wins the knockout"). The bracket lives in the running app only: a duel resumed from the title screen continues as a plain hosted duel. Nothing is recorded or posted.
+
+**Quick match (title button).** One press starts a Practice duel on a 6×6 chart with the patrol fleet against Signal Officer (medium), the player's fleet auto-deployed and hints and undo on; Retry repeats the same short format.
+
+**Difficulty curve.** AI easy = uniform random; medium = orthogonal hunt around unsunk hits, otherwise checkerboard parity; hard = line extension along ≥2 collinear hits, then a placement-density map over the surviving hulls (never across a wreck) weighted ×10 through known hits. Journey moves 6×6 patrol (easy) → 8×8 standard with shot limits (55→42) → mines (1–3) → salvo → spacing and fog → 10×10 vanguard, ending with hard AI and three or four stacked mechanics (j36–j40 are all mastery). Par values sit between fleet cells + 8 and 65 % of the grid (`validateStage` warns otherwise).
 
 ## 6. Controls and interaction
 
@@ -227,7 +233,7 @@ Conventions follow https://wiki.starhermit.com/ (engine tutorial). Standalone (s
 
 | Feature | Status in this build |
 |---|---|
-| Manifest / launch | `starhermit.txt` (see §1); the web loader `index.html` pins engine 1.55.0 |
+| Manifest / launch | `starhermit.txt` (see §1); the web loader `index.html` pins engine 1.59.0 |
 | Identity | `player()`: signed in, the profile shows "Signed in as <display name>" with the sync state; guests see Offline. The local display name (Profile, 18 chars) names your seat in matches |
 | Sign-in / invite | Title: **Sign in with StarHermit** (`requestSignIn`) when signed out; **Invite a friend** (the invite link, copied with `clipboard.writeText`) when signed in |
 | Cloud save | The v2 save document is the game's `saves` save (schema 2): on the device and in the account, uploads debounced by the runtime; a conflict merges both copies (`mergeDocs`: strict descendant, else `combineSaves`). The browser build's slot (`game:<slug>`, the JS SDK's `saveJSON` text) shows as foreign: it is read (v1 migrated), merged in and replaced once (`replaceForeign`). A match in progress is a device-only snapshot (`storage`, `fleet-signals-resume`). Old browser localStorage progress of guests does not migrate |
@@ -289,9 +295,9 @@ The string tables include complete regional variants for `fr-BE`, `de-BE`, `en-S
 
 <!-- regional-localization:end -->
 
-## Engine 1.55.0
+## Engine 1.59.0
 
-Browser play uses the StarHermit 1.55.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
+Browser play uses the StarHermit 1.59.0 web runtime on WebGPU, or WebGL 2 where WebGPU is missing. Automatic ray-traced shadows are enabled on supported Vulkan devices, with mapped-shadow fallbacks elsewhere. Packaging creates block-compressed runtime textures and compressed glTF copies, retaining original image fallbacks.
 
 The help screen replays through retained native UI while its contents, options, layout and key bindings are unchanged.
 
@@ -305,4 +311,4 @@ Higher graphics tiers use native per-object motion blur for moving pieces and ef
 
 On engine 1.53.0 and later, browser play through WebGL 2 compiles a frame's shader programs together and holds that frame until they are linked, blends skinned meshes in one pass, reuses the window pass's depth, and uses a hardware WebGL 2 context when WebGPU's adapter is software.
 
-On engine 1.55.0 (host API minor 55), slow devices get the engine's resolution and quality budget at the lowest graphics levels.
+On engine 1.59.0 (host API minor 59), slow devices get the engine's resolution and quality budget at the lowest graphics levels.

@@ -8,10 +8,8 @@
 // and BUDGETS) keyed by the level's quality tier, with the spark budget
 // scaled within the tier by the level's particle budget against the tier's
 // anchor level (quantum, molecular, terrestrial, galactic), at most 2×. The
-// runtime owns what the old Settings › Graphics panel did besides: Auto and
-// the level choice, render scale and the pixel-ratio cap, adaptive
-// resolution and the frame-rate limit and readout. The per-effect overrides
-// of the old panel are gone with it.
+// runtime owns Auto and Custom graphics, including render scale, adaptive
+// resolution, frame-rate limit, and the per-effect limits on this look.
 import { levelSettings, type GraphicsLevel, type LevelSettings, type QualityTier } from "starhermit:engine";
 import type { AntialiasMode } from "starhermit:scene";
 
