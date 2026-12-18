@@ -12,7 +12,7 @@
     "metadataSource": "starhermit.txt",
     "createdAt": "2026-09-01T07:01:00.509637+00:00",
     "coverArtSource": "manifest",
-    "coverArtUpdatedAt": "2026-12-17T14:25:00.788189+00:00",
+    "coverArtUpdatedAt": "2026-12-18T16:17:48.64982+00:00",
     "submittedByUserId": "2712e04e-461b-4d23-81ae-e40b429128a8",
     "submittedByUsername": "starhermit",
     "hosting": {
@@ -22,9 +22,9 @@
       "pinnedCommitSha": null,
       "deployedCommitSha": null,
       "deployError": null,
-      "deployedAt": "2026-12-17T14:25:00.769859+00:00",
+      "deployedAt": "2026-12-18T16:17:48.623469+00:00",
       "externalLaunchUrl": null,
-      "engineVersion": "1.71.0",
+      "engineVersion": "1.72.0",
       "deployWarning": null
     },
     "description": "Hide your fleet and call coordinates to locate and sink enemy ships before your own are discovered.",
@@ -36,10 +36,10 @@
     "links": [],
     "isDisabled": false
   },
-  "publishedAt": "2026-12-17T14:25:00.912Z",
-  "sourceCommit": "4b22d99eed9dbdd2abbb077f336ee3aee52a2e16",
-  "bytesReceived": 4946373,
-  "archiveSha256": "6a9d1654d605121cb42d036c3358a116501dfb68c1d7fffd6cb4ce7cd72a26bd",
+  "publishedAt": "2026-12-18T16:17:48.862Z",
+  "sourceCommit": "a9dad9f452977e308aab687fd22a646a251bea10",
+  "bytesReceived": 4946331,
+  "archiveSha256": "c6f3a35eba9d5b9a526ad55a7b0083e4298e1aa0cc603725628a74f4d6ed9beb",
   "indexSha256": "354a52d6064ee4bc56a8ae7199956e0e1fd132b39d62cf3fefd18c749a182343",
   "result": {
     "staged": false,
@@ -48,10 +48,10 @@
     "clientPublished": true,
     "serverImageLoaded": false,
     "imageDigest": null,
-    "bytesReceived": 4946373,
+    "bytesReceived": 4946331,
     "mode": "replace",
     "filesRemoved": 0,
-    "engineVersion": "1.71.0",
+    "engineVersion": "1.72.0",
     "deployWarning": null
   },
   "liveVerification": {
